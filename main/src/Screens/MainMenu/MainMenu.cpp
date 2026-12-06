@@ -10,6 +10,7 @@
 #include "LV_Interface/InputLVGL.h"
 #include "Screens/Lander/LunarLander.h"
 #include "Services/StatusCenter.h"
+#include "Screens/LowPower/MyApp.h"
 
 uint8_t  MainMenu::lastIndex = UINT8_MAX;
 
@@ -94,17 +95,17 @@ MainMenu::MainMenu() : phone(*((Phone*) Services.get(Service::Phone))), queue(4)
 	//find my phone
 	lv_obj_add_event_cb(*items[0], [](lv_event_t* evt){
 		auto menu = static_cast<MainMenu*>(evt->user_data);
-		if(menu->findPhoneRinging){
-			menu->stopPhoneRing();
+		if(menu->phone.findPhoneActive()){
+			menu->phone.findPhoneStop();
 		}else{
-			menu->startPhoneRing();
+			menu->phone.findPhoneStart();
 		}
 	}, LV_EVENT_CLICKED, this);
 
 	lv_obj_add_event_cb(*items[0], [](lv_event_t* evt){
 		auto menu = static_cast<MainMenu*>(evt->user_data);
-		if(menu->findPhoneRinging){
-			menu->stopPhoneRing();
+		if(menu->phone.findPhoneActive()){
+			menu->phone.findPhoneStop();
 		}
 	}, LV_EVENT_DEFOCUSED, this);
 
@@ -136,6 +137,7 @@ void MainMenu::setupItemPaths(Theme theme){
 	ItemInfos[4].iconAltPath = THEMED_FILE(Menu, Connection, theme);
 	ItemInfos[5].iconPath = THEMED_FILE(Menu, Rover, theme);
 	ItemInfos[6].iconPath = THEMED_FILE(Menu, Settings, theme);
+	ItemInfos[7].iconPath = THEMED_FILE(Menu, Settings, theme); // Low Power
 }
 
 void MainMenu::resetMenuIndex(){
@@ -150,8 +152,6 @@ void MainMenu::onStart(){
 }
 
 void MainMenu::onStarting(){
-	// TODO: place all ring phone stuff into setRingAlts
-
 	if(lastIndex == UINT8_MAX){
 		lastIndex = 0;
 	}
@@ -173,14 +173,16 @@ void MainMenu::onStarting(){
 }
 
 void MainMenu::onStop(){
-	findPhoneRinging = false;
 	phone.findPhoneStop();
 }
 
 void MainMenu::loop(){
 	statusBar->loop();
 
-	handleRing();
+	MenuItemAlt* find = (MenuItemAlt*) items[0];
+	if(find->alt() && !phone.findPhoneActive()){
+		find->restore();
+	}
 
 	Event evt;
 	if(queue.get(evt, 0)){
@@ -209,7 +211,8 @@ void MainMenu::onClick(){
 			[this](){ transition([](){ return std::make_unique<Theremin>(); }); },
 			[](){ },
 			[this](){ transition([](){ return std::make_unique<PerseCtrlScreen>(); }); },
-			[this](){ transition([](){ return std::make_unique<SettingsScreen>(); }); }
+			[this](){ transition([](){ return std::make_unique<SettingsScreen>(); }); },
+			[this](){ transition([](){ return std::make_unique<MyApp>(); }); } // 7: Low Power
 	};
 
 	launcher[index]();
@@ -223,7 +226,7 @@ void MainMenu::handlePhoneChange(Phone::Event& event){
 
 	if(event.action == Phone::Event::Connected && event.data.phoneType == Phone::PhoneType::Android){
 		lv_obj_clear_flag(findPhone, LV_OBJ_FLAG_HIDDEN);
-	}else{
+	}else if(event.action == Phone::Event::Disconnected){
 		lv_obj_add_flag(findPhone, LV_OBJ_FLAG_HIDDEN);
 	}
 
@@ -252,30 +255,4 @@ void MainMenu::setConnAlts(){
 	const auto connAlt = phone.getPhoneType() == Phone::PhoneType::None
 						 ? ItemInfos[4].iconAltPath : ItemInfos[4].iconPath;
 	connEl->setAltParams(connAlt, ConnDesc[(int) phone.getPhoneType()]);
-}
-
-void MainMenu::startPhoneRing(){
-	if(findPhoneRinging) return;
-
-	findPhoneRinging = true;
-	phone.findPhoneStart();
-	findPhoneCounter = millis();
-	findPhoneState = true;
-}
-
-void MainMenu::stopPhoneRing(){
-	if(!findPhoneRinging) return;
-
-	findPhoneRinging = false;
-	phone.findPhoneStop();
-}
-
-void MainMenu::handleRing(){
-	if(!findPhoneRinging) return;
-
-	if(millis() - findPhoneCounter >= FindPhonePeriod){
-		findPhoneCounter = millis();
-		findPhoneState = !findPhoneState;
-		findPhoneState ? phone.findPhoneStart() : phone.findPhoneStop();
-	}
 }
