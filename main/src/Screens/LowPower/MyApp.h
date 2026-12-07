@@ -27,6 +27,7 @@ private:
     lv_obj_t* statusLabel = nullptr;
 
     uint64_t lastPollMs = 0;
+    bool exiting = false; // set once a transition away has started
 
     // Mini battery graph: one bar per sample interval, newest on the right
     static constexpr uint8_t GRAPH_SAMPLES = 12;
@@ -61,6 +62,8 @@ private:
     static uint64_t unpluggedAtMs;
     static bool hasLastRealPerc;
     static uint8_t lastRealPerc; // last trustworthy reading before plugging in
+    static bool hasPendingRealPerc;
+    static uint8_t pendingRealPerc; // newest reading, promoted to lastRealPerc one poll later
 
     // Low power mode bookkeeping, so turning it off restores what was there before
     static bool hasSavedBrightness;
@@ -68,7 +71,7 @@ private:
     static bool wifiStoppedByUs;
     static bool btDisabledByUs;
 
-    void handleInput(const Input::Data& event);
+    bool handleInput(const Input::Data& event); // true if it started a transition
     void handleBattery(const Battery::Event& event);
     void updateBatteryDisplay();
     void recordHistory(uint8_t perc, uint64_t now);
