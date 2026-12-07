@@ -20,6 +20,13 @@ public:
 
 	virtual uint8_t getPerc() const = 0;
 	virtual Level getLevel() const = 0;
+
+	/**
+	 * Battery voltage in mV, worked back from getPerc() using each version's own
+	 * Empty..Full range. Resolution ~6 mV, capped at that range. 0 = unknown.
+	 * Like getPerc(), it's frozen while plugged in (no sampling during charging).
+	 */
+	virtual uint16_t getVoltage() const { return 0; }
 	ChargingState getChargingState() const;
 
 	struct Event {
