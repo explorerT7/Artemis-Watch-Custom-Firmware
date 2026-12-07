@@ -19,21 +19,27 @@ void Events::unlisten(EventQueue* queue){
 }
 
 void Events::post(Facility facility, const void* data, size_t size){
-	std::unique_lock lock(mut);
+	// Hold the lock for the whole post. Posting is non-blocking (xQueueSend with
+	// a 0 timeout), so this can't deadlock, and it guarantees unlisten() can't
+	// return - and the listener's queue can't be deleted - while a post to that
+	// queue is still in progress.
+	std::lock_guard lock(mut);
 
 	auto pair = queues.find(facility);
 	if(pair == queues.end()) return;
 
-	const std::unordered_set<EventQueue*> subs = pair->second;
-	lock.unlock();
-
-	for(auto queue : subs){
+	for(auto queue : pair->second){
 		void* qData = nullptr;
 		if(size != 0){
 			qData = malloc(size);
+			if(qData == nullptr) continue;
 			memcpy(qData, data, size);
 		}
-		queue->post(facility, qData);
+
+		// Queue full: the event is dropped, so free its copy instead of leaking it
+		if(!queue->post(facility, qData)){
+			free(qData);
+		}
 	}
 }
 
