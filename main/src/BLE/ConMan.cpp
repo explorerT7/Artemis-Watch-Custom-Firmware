@@ -8,14 +8,19 @@ static const char* TAG = "BLE::ConMan";
 ConManager ConMan;
 
 void ConManager::confDone(bool success){
+	std::lock_guard lock(mut);
 	conConf.confDone(success);
 }
 
 void ConManager::start(){
+	std::lock_guard lock(mut);
+	started = true;
+	if(quiet) return;
 	startAdv();
 }
 
 void ConManager::connect(const esp_bd_addr_t addr){
+	std::lock_guard lock(mut);
 	// Bluedroid implicitly stops advertising on a connection and does not always fire
 	// ADV_STOP_COMPLETE_EVT for it. Sync the host-side hint here so the startAdv() /
 	// stopAdv() short-circuits below match the real radio state.
@@ -33,29 +38,49 @@ void ConManager::connect(const esp_bd_addr_t addr){
 }
 
 void ConManager::disconnect(){
+	std::lock_guard lock(mut);
 	connected = false;
 	linkBoost = false;
 	if(boostTimer != nullptr){
 		esp_timer_stop(boostTimer);
 	}
 	conConf.reset();
-	startAdv();
-}
-
-void ConManager::goLowPow(){
-	lowPow = true;
-	if(connected){
-		setCon();
+	if(quiet){
+		// Low power mode: don't advertise again until it's turned off
+		stopAdv();
 	}else{
 		startAdv();
 	}
 }
 
+void ConManager::goLowPow(){
+	std::lock_guard lock(mut);
+	lowPow = true;
+	if(connected){
+		setCon();
+	}else if(!quiet){
+		startAdv();
+	}
+}
+
 void ConManager::goHiPow(){
+	std::lock_guard lock(mut);
 	lowPow = false;
 	if(connected){
 		setCon();
-	}else{
+	}else if(!quiet){
+		startAdv();
+	}
+}
+
+void ConManager::setQuiet(bool quiet){
+	std::lock_guard lock(mut);
+	this->quiet = quiet;
+	if(connected) return; // keep the link; disconnect() applies the quiet state
+
+	if(quiet){
+		stopAdv();
+	}else if(started){
 		startAdv();
 	}
 }
@@ -79,6 +104,7 @@ void ConManager::stopAdv(){
 }
 
 void ConManager::onAdvStartComplete(bool success){
+	std::lock_guard lock(mut);
 	if(!success){
 		advertising = false;
 		// Honest divergence: GAP rejected our start. Don't auto-retry here — the caller's next
@@ -98,6 +124,7 @@ void ConManager::onAdvStartComplete(bool success){
 }
 
 void ConManager::onAdvStopComplete(bool success){
+	std::lock_guard lock(mut);
 	if(success){
 		advertising = false;
 	}
@@ -139,6 +166,7 @@ void ConManager::armBoostTimer(){
 }
 
 void ConManager::endBoost(){
+	std::lock_guard lock(mut);
 	if(!linkBoost) return;
 	linkBoost = false;
 
