@@ -78,7 +78,11 @@ void SleepMan::goSleep(){
 		}
 
 		if(!nsBlocked){
-			lvgl.startScreen([](){ return std::make_unique<LockScreen>(); });
+			if(wakeScreen){
+				lvgl.startScreen(wakeScreen);
+			}else{
+				lvgl.startScreen([](){ return std::make_unique<LockScreen>(); });
+			}
 		}
 		lv_timer_handler();
 	});
@@ -196,6 +200,10 @@ void SleepMan::handleMotion(const IMU::Event& evt){
 	}
 }
 
+void SleepMan::setWakeScreen(std::function<std::unique_ptr<LVScreen>()> create){
+	wakeScreen = std::move(create);
+}
+
 void SleepMan::enAltLock(bool altLock){
 	SleepMan::altLock = altLock;
 }
@@ -215,6 +223,10 @@ void SleepMan::imuSignal(){
 }
 
 bool SleepMan::checkIMUTilt(IMU::TiltDirection direction) const{
+	// Tilt only matters for motion detection. With it off the IMU may be shut down
+	// (Low Power mode, survival mode), so don't read it at all.
+	if(!settings.get().motionDetection) return false;
+
 	static constexpr float LiftThreshold = 8 * 0.0015625;
 	const auto rotation = settings.get().screenRotate;
 	const auto sample = imu.getSample();
