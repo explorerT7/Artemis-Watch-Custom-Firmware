@@ -6,6 +6,7 @@
 #include "Services/BacklightBrightness.h"
 #include "Util/Services.h"
 #include "Settings/Settings.h"
+#include "BLE/ConMan.h"
 #include <Pins.hpp>
 #include <cstdio>
 #include <cstdlib>
@@ -14,7 +15,6 @@
 #include <memory>
 #include <esp_timer.h>
 #include <esp_wifi.h>
-#include <esp_bt.h>
 #include <esp_pm.h>
 #include <esp_sleep.h>
 #include <esp_log.h>
@@ -71,7 +71,6 @@ uint8_t MyApp::pendingRealPerc = 0;
 bool MyApp::hasSavedBrightness = false;
 uint8_t MyApp::savedBrightness = 0;
 bool MyApp::wifiStoppedByUs = false;
-bool MyApp::btDisabledByUs = false;
 
 MyApp::MyApp() : LVScreen(), queue(4) {
     battery = (Battery*) Services.get(Service::Battery);
@@ -214,9 +213,9 @@ void MyApp::onStart() {
         if (backlight) backlight->setBrightness(0);
 
         esp_wifi_stop();
-        if (esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_ENABLED) {
-            esp_bt_controller_disable();
-        }
+        // Bluetooth is left alone: BatteryTelemetry's BLE stack is running, and
+        // pulling the controller out from under it can hang. Deep sleep powers
+        // the radio down by itself.
 
         gpio_set_direction(wakePin, GPIO_MODE_INPUT);
         gpio_pulldown_en(wakePin);
@@ -634,25 +633,16 @@ void MyApp::setLowPowerMode(bool enabled) {
         }
     }
 
-    // Only turn radios back on if this screen was the one that turned them off
+    // Bluetooth: stop advertising unless a client is connected (handled in ConMan,
+    // which also keeps it off after a connected client leaves)
+    ConMan.setQuiet(enabled);
+
+    // Only restart WiFi if this screen was the one that stopped it.
     if (enabled) {
         if (esp_wifi_stop() == ESP_OK) {
             wifiStoppedByUs = true;
         }
-        if (esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_ENABLED &&
-            esp_bt_controller_disable() == ESP_OK) {
-            btDisabledByUs = true;
-        }
     } else {
-        if (btDisabledByUs) {
-            if (esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_INITED) {
-                esp_err_t err = esp_bt_controller_enable(ESP_BT_MODE_BLE);
-                if (err != ESP_OK) {
-                    ESP_LOGW(TAG, "BT re-enable failed: %s", esp_err_to_name(err));
-                }
-            }
-            btDisabledByUs = false;
-        }
         if (wifiStoppedByUs) {
             esp_err_t err = esp_wifi_start();
             if (err != ESP_OK) {
