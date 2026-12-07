@@ -92,6 +92,10 @@ uint8_t BatteryV3::getPerc() const{
 	return readerBatt->getValue();
 }
 
+uint16_t BatteryV3::getVoltage() const{
+	return (uint16_t) lroundf(VoltEmpty + (VoltFull - VoltEmpty) * (float) getPerc() / 100.0f);
+}
+
 Battery::Level BatteryV3::getLevel() const{
 	return (Level) hysteresis.get();
 }
