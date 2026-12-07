@@ -255,6 +255,15 @@ void MyApp::onStart() {
         lv_obj_add_flag(lv_obj_get_child(container, i), LV_OBJ_FLAG_SCROLL_ON_FOCUS);
     }
 
+    // The switch is the first selectable item, so when it gets focus show the
+    // whole top of the list (battery labels included). The default
+    // scroll-on-focus only scrolls until the switch itself is visible.
+    lv_obj_clear_flag(lowPowerSwitch, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+    lv_obj_add_event_cb(lowPowerSwitch, [](lv_event_t* e) {
+        auto* cont = static_cast<lv_obj_t*>(lv_event_get_user_data(e));
+        if (cont) lv_obj_scroll_to_y(cont, 0, LV_ANIM_ON);
+    }, LV_EVENT_FOCUSED, container);
+
     if (inputGroup) {
         lv_group_add_obj(inputGroup, lowPowerSwitch);
         lv_group_add_obj(inputGroup, sleepBtn);
