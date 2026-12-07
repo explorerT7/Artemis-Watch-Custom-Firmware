@@ -4,6 +4,7 @@
 #include "GAP.h"
 #include "ConConf.h"
 #include <esp_gap_ble_api.h>
+#include <esp_timer.h>
 
 class ConManager {
 public:
@@ -45,6 +46,17 @@ private:
 	void startAdv();
 	void stopAdv();
 	void setCon();
+
+	// Every new connection starts with the fast connection parameters for a short time,
+	// even while the watch is asleep (lowPow). Central devices such as a browser need many
+	// round trips for service discovery right after connecting, and that fails or times
+	// out if we immediately slow the link to ~1 s per round trip. When the timer expires,
+	// the normal (lowPow / hiPow) parameters are applied.
+	bool linkBoost = false;
+	esp_timer_handle_t boostTimer = nullptr;
+	static constexpr int64_t BoostTimeUs = 10 * 1000 * 1000; // 10 s
+	void armBoostTimer();
+	void endBoost();
 
 	// Fired by GAP from ADV_START/ADV_STOP complete events on the BLE/BTC task.
 	void onAdvStartComplete(bool success);
