@@ -1,6 +1,7 @@
 #include "ConMan.h"
 #include <cstring>
 #include <esp_log.h>
+#include <esp_timer.h>
 
 static const char* TAG = "BLE::ConMan";
 
@@ -22,6 +23,10 @@ void ConManager::connect(const esp_bd_addr_t addr){
 
 	connected = true;
 	memcpy(current, addr, 6);
+
+	// Start fast so the central can finish service discovery; relaxed after BoostTimeUs
+	linkBoost = true;
+	armBoostTimer();
 	setCon();
 
 	stopAdv();
@@ -29,6 +34,10 @@ void ConManager::connect(const esp_bd_addr_t addr){
 
 void ConManager::disconnect(){
 	connected = false;
+	linkBoost = false;
+	if(boostTimer != nullptr){
+		esp_timer_stop(boostTimer);
+	}
 	conConf.reset();
 	startAdv();
 }
@@ -102,7 +111,38 @@ void ConManager::onAdvStopComplete(bool success){
 void ConManager::setCon(){
 	/* For the IOS system, please reference the apple official documents about the ble connection parameters restrictions. */
 	esp_ble_conn_update_params_t params = {};
-	memcpy(&params, lowPow ? &ConLowPow : &ConHiPow, sizeof(esp_ble_conn_update_params_t));
+	const bool slow = lowPow && !linkBoost;
+	memcpy(&params, slow ? &ConLowPow : &ConHiPow, sizeof(esp_ble_conn_update_params_t));
 	memcpy(params.bda, current, 6);
 	conConf.conf(params);
+}
+
+void ConManager::armBoostTimer(){
+	// Created lazily: ConMan is a global, so esp_timer may not be ready at construction time
+	if(boostTimer == nullptr){
+		esp_timer_create_args_t args = {};
+		args.callback = [](void* arg){ static_cast<ConManager*>(arg)->endBoost(); };
+		args.arg = this;
+		args.dispatch_method = ESP_TIMER_TASK;
+		args.name = "conBoost";
+
+		if(esp_timer_create(&args, &boostTimer) != ESP_OK){
+			ESP_LOGW(TAG, "Failed creating boost timer");
+			boostTimer = nullptr;
+			linkBoost = false;
+			return;
+		}
+	}
+
+	esp_timer_stop(boostTimer); // no-op (error) if not running
+	esp_timer_start_once(boostTimer, BoostTimeUs);
+}
+
+void ConManager::endBoost(){
+	if(!linkBoost) return;
+	linkBoost = false;
+
+	if(connected){
+		setCon();
+	}
 }
