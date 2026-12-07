@@ -5,14 +5,14 @@
 #include "ConConf.h"
 #include <esp_gap_ble_api.h>
 #include <esp_timer.h>
+#include <mutex>
 
 class ConManager {
 public:
 
-	// Thread contract: all public methods must be invoked from the BLE event task
-	// (the bluedroid BTC task that drives GAP/GATTS callbacks). The internal state
-	// (`connected`, `advertising`, `wantAdv`, `lowPow`, `conConf`) is unsynchronized and
-	// relies on this invariant.
+	// Thread contract: every public / GAP-facing entry point takes `mut`, so they can
+	// be called from any task: the bluedroid BTC task (GAP/GATTS callbacks), the
+	// esp_timer task (endBoost) and app tasks such as the UI (setQuiet).
 	void connect(const esp_bd_addr_t addr);
 	void disconnect();
 
@@ -21,6 +21,12 @@ public:
 
 	void goLowPow();
 	void goHiPow();
+
+	// Low power mode from the UI. While quiet, the watch doesn't advertise unless a
+	// client is connected: turning quiet on stops advertising right away if nobody is
+	// connected; if someone is, the link is kept and advertising stays off after they
+	// disconnect. Turning quiet off resumes advertising if nobody is connected.
+	void setQuiet(bool quiet);
 
 private:
 	friend BLE::GAP;
@@ -42,6 +48,10 @@ private:
 	bool wantAdv = false;
 
 	bool lowPow = false;
+	bool quiet = false;
+	bool started = false; // GAP config done, advertising may begin
+
+	std::recursive_mutex mut;
 
 	void startAdv();
 	void stopAdv();
