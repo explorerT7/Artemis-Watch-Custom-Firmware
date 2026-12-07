@@ -42,6 +42,8 @@
 #include "Screens/LowPower/MyApp.h"
 #include "Screens/PerseCtrl/TCPClient.h"
 #include "Services/BatteryTelemetry.h"
+#include "Services/Survival.h"
+#include "Screens/Survival/SurvivalScreen.h"
 
 LVGL* lvgl;
 BacklightBrightness* bl;
@@ -169,6 +171,36 @@ void init(){
 	auto time = new Time(*rtc);
 	Services.set(Service::Time, time); // Time service is required as soon as Phone is up
 
+	if(Survival::isActive()){
+		// Charger already in: no need for survival mode
+		if(battery->getChargingState() != Battery::ChargingState::Unplugged){
+			Survival::leave();
+		}
+
+		// Changed in memory only (no store()), so the saved settings come back after charging
+		auto setts = settings->get();
+		setts.motionDetection = false;
+		if(setts.screenBrightness > Survival::Brightness){
+			setts.screenBrightness = Survival::Brightness;
+		}
+		settings->set(setts);
+
+		imu->enableTiltDetection(false);
+		imu->shutdown();
+
+		Survival::applyCpuLimit();
+
+		// No Bluetooth, phone or telemetry: none of it is created in this mode
+		sleepMan->setWakeScreen([](){ return std::make_unique<SurvivalScreen>(); });
+		lvgl->startScreen([](){ return std::make_unique<SurvivalScreen>(); });
+		lvgl->start();
+		bl->fadeIn();
+
+		battery->begin();
+		Survival::startMonitor(battery);
+		return;
+	}
+
 	auto bt = new Bluetooth();
 	auto gap = new BLE::GAP();
 	auto client = new BLE::Client(gap);
@@ -206,6 +238,9 @@ void init(){
 	// Start Battery scanning after everything else, otherwise Critical
 	// Battery event might come while initialization is still in progress
 	battery->begin();
+
+	// Reboots into survival mode if the battery stays below Survival::EnterPerc while unplugged
+	Survival::startMonitor(battery);
 }
 
 extern "C" void app_main(void){
