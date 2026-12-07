@@ -18,6 +18,7 @@ public:
 
 	virtual uint8_t getPerc() const override;
 	virtual Level getLevel() const override;
+	virtual uint16_t getVoltage() const override;
 
 private:
 	static constexpr float VoltFull = 4150.0f; //[mV]
