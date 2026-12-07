@@ -7,6 +7,8 @@
 #include "Util/Events.h"
 #include "LV_Interface/LVGL.h"
 #include <memory>
+#include <functional>
+#include "LV_Interface/LVScreen.h"
 
 class SleepMan {
 public:
@@ -18,6 +20,9 @@ public:
 	void enAutoSleep(bool autoSleep);
 
 	static constexpr uint32_t ShutdownTime = 5000; //5s
+
+	// Screen to show when waking from sleep. Defaults to LockScreen when not set.
+	void setWakeScreen(std::function<std::unique_ptr<LVScreen>()> create);
 
 	void wake(bool blockLockScreen = false);
 	void imuSignal();
@@ -32,6 +37,8 @@ private:
 	IMU& imu;
 	BacklightBrightness& bl;
 	Settings& settings;
+
+	std::function<std::unique_ptr<LVScreen>()> wakeScreen;
 
 	void goSleep();
 
