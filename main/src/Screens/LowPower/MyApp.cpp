@@ -42,9 +42,14 @@ static constexpr uint64_t PollIntervalMs = 1000;
 static constexpr uint64_t SampleIntervalMs = 5ULL * 60ULL * 1000ULL; // one bar per 5 min -> 12 bars = last hour
 static constexpr uint64_t TrackingGapMs = 10ULL * 1000ULL;           // bigger gap = screen was closed
 static constexpr uint64_t MinRateWindowMs = 60ULL * 1000ULL;
-// After unplugging, the reading falls from the fake 100% to the real level.
-// Ignore it until it settles. Tune this to the Battery class's averaging window.
-static constexpr uint64_t UnplugSettleMs = 30ULL * 1000ULL;
+// The Battery class stops sampling while plugged in, and takes a fresh reading
+// (resetEma) once it sees the unplug, after its 500 ms hysteresis. A few
+// seconds covers that.
+static constexpr uint64_t UnplugSettleMs = 3ULL * 1000ULL;
+// Right after charging, the battery's voltage is still raised and sinks back
+// over several minutes. The percentage is voltage-based, so it falls faster
+// than the real drain during that time. Don't measure the rate then.
+static constexpr uint64_t RateHoldoffAfterUnplugMs = 10ULL * 60ULL * 1000ULL;
 static constexpr int MaxNormalStep = 2; // a bigger drop is a jump, not a real 1% step
 static constexpr float MaxPlausibleRate = 100.0f; // %/h, anything above is a bad reading
 static constexpr float RateSmoothing = 0.3f;
@@ -61,6 +66,8 @@ bool MyApp::wasPluggedIn = false;
 uint64_t MyApp::unpluggedAtMs = 0;
 bool MyApp::hasLastRealPerc = false;
 uint8_t MyApp::lastRealPerc = 0;
+bool MyApp::hasPendingRealPerc = false;
+uint8_t MyApp::pendingRealPerc = 0;
 bool MyApp::hasSavedBrightness = false;
 uint8_t MyApp::savedBrightness = 0;
 bool MyApp::wifiStoppedByUs = false;
@@ -73,6 +80,7 @@ MyApp::MyApp() : LVScreen(), queue(4) {
 }
 
 MyApp::~MyApp() {
+    // Leftover events are freed by EventQueue's own destructor
     Events::unlisten(&queue);
 }
 
@@ -113,8 +121,10 @@ void MyApp::onStart() {
     lv_obj_set_style_pad_bottom(container, 9, 0);
     lv_obj_add_flag(container, LV_OBJ_FLAG_SCROLLABLE);
 
-    // Battery percentage
+    // Battery percentage and voltage; scrolls if it doesn't fit
     percLabel = lv_label_create(container);
+    lv_obj_set_width(percLabel, 116);
+    lv_label_set_long_mode(percLabel, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_obj_set_style_text_color(percLabel, lv_color_hex(0x89B4FA), 0);
     lv_obj_align(percLabel, LV_ALIGN_TOP_LEFT, 6, 2);
 
@@ -274,19 +284,30 @@ void MyApp::onStart() {
     }
 }
 
-void MyApp::onStop() {}
+void MyApp::onStop() {
+    exiting = true;
+}
 
 void MyApp::loop() {
+    if (exiting) return;
+
+    // Drain everything queued, not just one event, so the small queue can't fill up
     Event evt;
-    if (queue.get(evt, 0)) {
+    while (queue.get(evt, 0)) {
+        bool leaving = false;
         if (evt.facility == Facility::Input) {
             auto data = (Input::Data*) evt.data;
-            handleInput(*data);
+            leaving = handleInput(*data);
         } else if (evt.facility == Facility::Battery) {
             auto data = (Battery::Event*) evt.data;
             handleBattery(*data);
         }
         free(evt.data);
+
+        // transition() may already have destroyed this screen, so after it
+        // returns, don't touch any member (including the queue). Leftover
+        // events are freed in the destructor.
+        if (leaving) return;
     }
 
     const uint64_t now = nowMs();
@@ -296,12 +317,17 @@ void MyApp::loop() {
     }
 }
 
-void MyApp::handleInput(const Input::Data& event) {
+bool MyApp::handleInput(const Input::Data& event) {
+    if (exiting) return false;
+
     if (event.action == Input::Data::Press && event.btn == Input::Alt) {
+        exiting = true; // set before transition(), which may delete this screen
         transition([]() {
             return std::make_unique<MainMenu>();
         });
+        return true;
     }
+    return false;
 }
 
 void MyApp::handleBattery(const Battery::Event& event) {
@@ -463,6 +489,7 @@ void MyApp::updateBatteryDisplay() {
 
     if (pluggedIn) {
         wasPluggedIn = true;
+        hasPendingRealPerc = false; // may already include the charger's voltage
         rate.lastPerc = -1; // forces a fresh window after unplugging; the known rate is kept
         rate.anchored = false;
         recordHistory(CHARGING_SAMPLE, now);
@@ -501,15 +528,39 @@ void MyApp::updateBatteryDisplay() {
 
     uint8_t perc = battery->getPerc();
     if (perc > 100) perc = 100;
-    lastRealPerc = perc;
-    hasLastRealPerc = true;
+
+    // The charger is detected ~500 ms after plugging in, and Battery keeps
+    // sampling (reading the charger's voltage) until then. So for "was X% when
+    // plugged in", use the reading from one poll earlier, which is from before the plug.
+    if (hasPendingRealPerc) {
+        lastRealPerc = pendingRealPerc;
+        hasLastRealPerc = true;
+    }
+    pendingRealPerc = perc;
+    hasPendingRealPerc = true;
 
     recordHistory(perc, now);
-    updateRate(perc, now);
+    const bool rateHoldoff = (unpluggedAtMs != 0) && (now - unpluggedAtMs < RateHoldoffAfterUnplugMs);
+    if (rateHoldoff) {
+        rate.lastPerc = -1; // keep the known rate, just don't measure yet
+        rate.anchored = false;
+    } else {
+        updateRate(perc, now);
+    }
     updateBatteryGraph();
 
     if (percLabel) {
-        lv_label_set_text_fmt(percLabel, "Battery: %u%%", (unsigned) perc);
+        const uint16_t mv = battery->getVoltage();
+        char vbuf[24] = "";
+        if (mv != 0) {
+            // At 0% / 100% the reading is capped, so the real voltage may be beyond it
+            const char* bound = (perc >= 100) ? ">=" : (perc == 0) ? "<=" : "";
+            const unsigned cv = ((unsigned) mv + 5) / 10; // hundredths of a volt, rounded
+            snprintf(vbuf, sizeof(vbuf), " (%s%u.%02uV)", bound, cv / 100, cv % 100);
+        }
+        char pbuf[40];
+        snprintf(pbuf, sizeof(pbuf), "Battery: %u%%%s", (unsigned) perc, vbuf);
+        lv_label_set_text(percLabel, pbuf);
     }
     if (!timeLabel) return;
 
