@@ -8,16 +8,63 @@
 #include "Settings/Settings.h"
 #include <Pins.hpp>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <cmath>
+#include <memory>
 #include <esp_timer.h>
 #include <esp_wifi.h>
 #include <esp_bt.h>
 #include <esp_pm.h>
 #include <esp_sleep.h>
+#include <esp_log.h>
 #include <driver/gpio.h>
 #include <driver/rtc_io.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+
+static const char* TAG = "MyApp";
+
+// Restore the CPU to the clock the firmware was configured for, not a hardcoded 240
+#if defined(CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ)
+static constexpr int DefaultCpuMhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ;
+#elif defined(CONFIG_ESP32_DEFAULT_CPU_FREQ_MHZ)
+static constexpr int DefaultCpuMhz = CONFIG_ESP32_DEFAULT_CPU_FREQ_MHZ;
+#else
+static constexpr int DefaultCpuMhz = 240;
+#endif
+static constexpr int LowPowerCpuMhz = 80;
+
+static constexpr uint8_t LowPowerBrightness = 25;
+static constexpr uint8_t FallbackBrightness = 100; // only used if we never saw the pre-low-power value
+
+static constexpr uint64_t PollIntervalMs = 1000;
+static constexpr uint64_t SampleIntervalMs = 5ULL * 60ULL * 1000ULL; // one bar per 5 min -> 12 bars = last hour
+static constexpr uint64_t TrackingGapMs = 10ULL * 1000ULL;           // bigger gap = screen was closed
+static constexpr uint64_t MinRateWindowMs = 60ULL * 1000ULL;
+// After unplugging, the reading falls from the fake 100% to the real level.
+// Ignore it until it settles. Tune this to the Battery class's averaging window.
+static constexpr uint64_t UnplugSettleMs = 30ULL * 1000ULL;
+static constexpr int MaxNormalStep = 2; // a bigger drop is a jump, not a real 1% step
+static constexpr float MaxPlausibleRate = 100.0f; // %/h, anything above is a bad reading
+static constexpr float RateSmoothing = 0.3f;
+
+static uint64_t nowMs() {
+    return (uint64_t) (esp_timer_get_time() / 1000);
+}
+
+uint8_t MyApp::history[MyApp::GRAPH_SAMPLES];
+uint64_t MyApp::lastSampleMs = 0;
+bool MyApp::historyStarted = false;
+MyApp::RateTracker MyApp::rate;
+bool MyApp::wasPluggedIn = false;
+uint64_t MyApp::unpluggedAtMs = 0;
+bool MyApp::hasLastRealPerc = false;
+uint8_t MyApp::lastRealPerc = 0;
+bool MyApp::hasSavedBrightness = false;
+uint8_t MyApp::savedBrightness = 0;
+bool MyApp::wifiStoppedByUs = false;
+bool MyApp::btDisabledByUs = false;
 
 MyApp::MyApp() : LVScreen(), queue(4) {
     battery = (Battery*) Services.get(Service::Battery);
@@ -30,7 +77,8 @@ MyApp::~MyApp() {
 }
 
 void MyApp::onStart() {
-    // Release GPIO hold latches lingering from deep sleep wakeup
+    // Release GPIO hold latches left over from deep sleep.
+    // NOTE: this really belongs in the boot code; see notes.
     gpio_deep_sleep_hold_dis();
     int blPinVal = Pins::get(Pin::LedBl);
     if (blPinVal >= 0) gpio_hold_dis((gpio_num_t) blPinVal);
@@ -39,11 +87,10 @@ void MyApp::onStart() {
 
     lv_indev_wait_release(InputLVGL::getInstance()->getIndev());
 
-    // Dark background matching theme
     lv_obj_set_style_bg_color(obj, lv_color_hex(0x181825), 0);
     lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
 
-    // Fixed Header Elements (pinned outside scroll container)
+    // Fixed header (outside the scroll container)
     lv_obj_t* title = lv_label_create(obj);
     lv_label_set_text(title, "Power Control");
     lv_obj_set_style_text_color(title, lv_color_hex(0xCBA6F7), 0);
@@ -55,30 +102,29 @@ void MyApp::onStart() {
     lv_obj_set_style_border_width(line, 0, 0);
     lv_obj_align(line, LV_ALIGN_TOP_MID, 0, 18);
 
-    // Dedicated scrollable sub-container (matches SettingsScreen layout)
+    // Scrollable area below the header. Its scroll range comes from its children,
+    // so no manual content height (that call resized the container itself to 219px).
     container = lv_obj_create(obj);
     lv_obj_set_size(container, 128, 108);
     lv_obj_set_pos(container, 0, 20);
     lv_obj_set_style_bg_opa(container, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(container, 0, 0);
     lv_obj_set_style_pad_all(container, 0, 0);
-    // Adjusted bottom padding so elements don't get truncated[cite: 17]
     lv_obj_set_style_pad_bottom(container, 9, 0);
-    // Expanded canvas height so LVGL allows full top-to-bottom navigation[cite: 17]
-    lv_obj_set_content_height(container, 210);
     lv_obj_add_flag(container, LV_OBJ_FLAG_SCROLLABLE);
 
-    // Voltage Label
-    voltageLabel = lv_label_create(container);
-    lv_obj_set_style_text_color(voltageLabel, lv_color_hex(0x89B4FA), 0);
-    lv_obj_align(voltageLabel, LV_ALIGN_TOP_LEFT, 6, 2);
+    // Battery percentage
+    percLabel = lv_label_create(container);
+    lv_obj_set_style_text_color(percLabel, lv_color_hex(0x89B4FA), 0);
+    lv_obj_align(percLabel, LV_ALIGN_TOP_LEFT, 6, 2);
 
-    // Remaining Time / Status Label
+    // Time estimate; scrolls instead of running off the 128px screen
     timeLabel = lv_label_create(container);
+    lv_obj_set_width(timeLabel, 116);
+    lv_label_set_long_mode(timeLabel, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_obj_set_style_text_color(timeLabel, lv_color_hex(0xA6E3A1), 0);
     lv_obj_align(timeLabel, LV_ALIGN_TOP_LEFT, 6, 20);
 
-    // Inner Separator Line
     lv_obj_t* line2 = lv_obj_create(container);
     lv_obj_set_size(line2, 120, 1);
     lv_obj_set_style_bg_color(line2, lv_color_hex(0x313244), 0);
@@ -126,7 +172,7 @@ void MyApp::onStart() {
     lv_obj_set_style_text_color(btn_text, lv_color_hex(0x11111B), 0);
     lv_obj_center(btn_text);
 
-    // Sync switch and status label state with Settings service
+    // Sync switch with Settings (low power is stored as motionDetection == false)
     bool isLowPower = false;
     auto settings = (Settings*) Services.get(Service::Settings);
     if (settings && !settings->get().motionDetection) {
@@ -135,31 +181,38 @@ void MyApp::onStart() {
     }
     updateStatusLabel(isLowPower);
 
-    // Switch Event Callback
     lv_obj_add_event_cb(lowPowerSwitch, [](lv_event_t* e) {
         auto* instance = static_cast<MyApp*>(lv_event_get_user_data(e));
         lv_obj_t* target = lv_event_get_target(e);
         bool enabled = lv_obj_has_state(target, LV_STATE_CHECKED);
-
         if (instance) {
             instance->setLowPowerMode(enabled);
         }
     }, LV_EVENT_VALUE_CHANGED, this);
 
-    // Sleep Button Event Callback
     lv_obj_add_event_cb(sleepBtn, [](lv_event_t* e) {
+        // Check the wake pin BEFORE turning anything off; a bad pin would mean
+        // the device can never wake up again.
+        const int wakePinNum = Pins::get(Pin::BtnSelect);
+        if (wakePinNum < 0 || !rtc_gpio_is_valid_gpio((gpio_num_t) wakePinNum)) {
+            ESP_LOGE(TAG, "Select button is not an RTC GPIO, can't wake from deep sleep");
+            return;
+        }
+        const gpio_num_t wakePin = (gpio_num_t) wakePinNum;
+
         auto backlight = (BacklightBrightness*) Services.get(Service::Backlight);
         if (backlight) backlight->setBrightness(0);
 
         esp_wifi_stop();
-        esp_bt_controller_disable();
-
-        gpio_num_t wakePin = (gpio_num_t) Pins::get(Pin::BtnSelect);
+        if (esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_ENABLED) {
+            esp_bt_controller_disable();
+        }
 
         gpio_set_direction(wakePin, GPIO_MODE_INPUT);
         gpio_pulldown_en(wakePin);
         gpio_pullup_dis(wakePin);
 
+        // Wait for the button to be released, otherwise we'd wake up immediately
         while (gpio_get_level(wakePin) == 1) {
             vTaskDelay(pdMS_TO_TICKS(10));
         }
@@ -192,17 +245,16 @@ void MyApp::onStart() {
         esp_deep_sleep_start();
     }, LV_EVENT_CLICKED, nullptr);
 
-    // Build graph inside sub-container
-    updateBatteryDisplay();
     createBatteryGraph();
+    updateBatteryDisplay();
 
-    // Enable auto-scroll on focus for ALL interactive elements inside container[cite: 17]
-    for (int i = 0; i < lv_obj_get_child_cnt(container); ++i) {
-        lv_obj_t* child = lv_obj_get_child(container, i);
-        lv_obj_add_flag(child, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+    // Auto-scroll to whatever gets focused (this also covers the graph,
+    // so it doesn't need its own scroll handler)
+    const uint32_t childCount = lv_obj_get_child_cnt(container);
+    for (uint32_t i = 0; i < childCount; ++i) {
+        lv_obj_add_flag(lv_obj_get_child(container, i), LV_OBJ_FLAG_SCROLL_ON_FOCUS);
     }
 
-    // Register interactive controls to input navigation group (including graphContainer)[cite: 17]
     if (inputGroup) {
         lv_group_add_obj(inputGroup, lowPowerSwitch);
         lv_group_add_obj(inputGroup, sleepBtn);
@@ -221,18 +273,16 @@ void MyApp::loop() {
         if (evt.facility == Facility::Input) {
             auto data = (Input::Data*) evt.data;
             handleInput(*data);
-        }
-        else if (evt.facility == Facility::Battery) {
+        } else if (evt.facility == Facility::Battery) {
             auto data = (Battery::Event*) evt.data;
             handleBattery(*data);
         }
         free(evt.data);
     }
 
-    static uint32_t lastPoll = 0;
-    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000ULL);
-    if (now - lastPoll >= 1000) {
-        lastPoll = now;
+    const uint64_t now = nowMs();
+    if (now - lastPollMs >= PollIntervalMs) {
+        lastPollMs = now;
         updateBatteryDisplay();
     }
 }
@@ -246,11 +296,12 @@ void MyApp::handleInput(const Input::Data& event) {
 }
 
 void MyApp::handleBattery(const Battery::Event& event) {
+    // Reacting right away keeps the rate timing accurate to the actual change
     updateBatteryDisplay();
 }
 
 void MyApp::createBatteryGraph() {
-    // Outer container panel scaled to 120x90[cite: 17]
+    // 120x90 panel; with 1px border + 4px padding the inner area is 110x80
     graphContainer = lv_obj_create(container);
     lv_obj_set_size(graphContainer, 120, 90);
     lv_obj_align(graphContainer, LV_ALIGN_TOP_MID, 0, 98);
@@ -258,23 +309,15 @@ void MyApp::createBatteryGraph() {
     lv_obj_set_style_border_color(graphContainer, lv_color_hex(0x313244), 0);
     lv_obj_set_style_border_width(graphContainer, 1, 0);
     lv_obj_set_style_pad_all(graphContainer, 4, 0);
-    
-    // Make container clickable and scrollable on focus so the group can select it[cite: 17]
+
+    // Focusable so the encoder can scroll down to it
     lv_obj_add_flag(graphContainer, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(graphContainer, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(graphContainer, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
 
-    // Focus ring styling for encoder selection[cite: 17]
     lv_obj_set_style_outline_color(graphContainer, lv_color_hex(0xFFFFFF), LV_STATE_FOCUSED);
     lv_obj_set_style_outline_width(graphContainer, 2, LV_STATE_FOCUSED);
     lv_obj_set_style_outline_pad(graphContainer, 2, LV_STATE_FOCUSED);
     lv_obj_set_style_outline_opa(graphContainer, LV_OPA_COVER, LV_STATE_FOCUSED);
-
-    // Automatically scroll container to show graph when focused[cite: 17]
-    lv_obj_add_event_cb(graphContainer, [](lv_event_t* e) {
-        lv_obj_t* graph = lv_event_get_target(e);
-        lv_obj_scroll_to_view(graph, LV_ANIM_ON);
-    }, LV_EVENT_FOCUSED, nullptr);
 
     const lv_coord_t barWidth = 6;
     const lv_coord_t gap = 3;
@@ -286,7 +329,8 @@ void MyApp::createBatteryGraph() {
         lv_obj_set_style_border_width(barObjs[i], 0, 0);
         lv_obj_set_style_radius(barObjs[i], 1, 0);
         lv_obj_clear_flag(barObjs[i], LV_OBJ_FLAG_SCROLLABLE);
-
+        lv_obj_clear_flag(barObjs[i], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(barObjs[i], LV_OBJ_FLAG_HIDDEN); // hidden until there's a real reading
         lv_obj_align(barObjs[i], LV_ALIGN_BOTTOM_LEFT, startX + i * (barWidth + gap), 0);
     }
 
@@ -294,101 +338,188 @@ void MyApp::createBatteryGraph() {
 }
 
 void MyApp::updateBatteryGraph() {
-    if (!graphContainer) return;
+    if (!graphContainer || !historyStarted) return;
 
-    // Scaled max height to fit within the 90px height container[cite: 17]
     const lv_coord_t maxHeight = 80;
 
     for (uint8_t i = 0; i < GRAPH_SAMPLES; i++) {
         if (!barObjs[i]) continue;
 
-        uint8_t val = batteryHistory[i];
+        uint8_t val = history[i];
+        if (val == NO_SAMPLE) {
+            lv_obj_add_flag(barObjs[i], LV_OBJ_FLAG_HIDDEN);
+            continue;
+        }
+        lv_obj_clear_flag(barObjs[i], LV_OBJ_FLAG_HIDDEN);
+
+        if (val == CHARGING_SAMPLE) {
+            // Level is unknown while charging, so draw a short marker, not a fake 100% bar
+            lv_obj_set_height(barObjs[i], 6);
+            lv_obj_set_style_bg_color(barObjs[i], lv_color_hex(0x89B4FA), 0);
+            continue;
+        }
         if (val > 100) val = 100;
 
         lv_coord_t h = (val * maxHeight) / 100;
         if (h < 2) h = 2;
-
         lv_obj_set_height(barObjs[i], h);
 
         lv_color_t color = (val < 20) ? lv_color_hex(0xF38BA8) :
-                          (val < 50) ? lv_color_hex(0xF9E2AF) : lv_color_hex(0xA6E3A1);
-
+                           (val < 50) ? lv_color_hex(0xF9E2AF) : lv_color_hex(0xA6E3A1);
         lv_obj_set_style_bg_color(barObjs[i], color, 0);
     }
+}
+
+// Rightmost bar is always the live reading. Each time a sample interval passes,
+// the bars shift left. Intervals with no reading (screen was closed) stay empty
+// instead of being filled with made-up values.
+void MyApp::recordHistory(uint8_t perc, uint64_t now) {
+    if (!historyStarted) {
+        memset(history, NO_SAMPLE, sizeof(history));
+        history[GRAPH_SAMPLES - 1] = perc;
+        lastSampleMs = now;
+        historyStarted = true;
+        return;
+    }
+
+    const uint64_t steps = (now - lastSampleMs) / SampleIntervalMs;
+    if (steps > 0) {
+        const uint8_t shift = (steps >= GRAPH_SAMPLES) ? GRAPH_SAMPLES : (uint8_t) steps;
+        memmove(history, history + shift, GRAPH_SAMPLES - shift);
+        memset(history + (GRAPH_SAMPLES - shift), NO_SAMPLE, shift);
+        lastSampleMs += steps * SampleIntervalMs;
+    }
+    history[GRAPH_SAMPLES - 1] = perc;
+}
+
+void MyApp::updateRate(uint8_t perc, uint64_t now) {
+    RateTracker& r = rate;
+
+    // First reading, or we weren't watching for a while (screen closed, or
+    // plugged in). We don't know when the last change happened, so keep the
+    // known rate but start a fresh measurement window.
+    const bool gap = !r.started || r.lastPerc < 0 || (now - r.lastSeenMs > TrackingGapMs);
+    r.started = true;
+    r.lastSeenMs = now;
+    if (gap) {
+        r.anchored = false;
+        r.lastPerc = perc;
+        return;
+    }
+
+    if (perc == r.lastPerc) return;
+
+    const int delta = (int) perc - r.lastPerc;
+    r.lastPerc = perc;
+
+    // A rise, or a drop bigger than a normal step, is noise or a jump. It isn't
+    // a clean step edge, so drop the window and wait for the next real step.
+    if (delta > 0 || -delta > MaxNormalStep) {
+        r.anchored = false;
+        return;
+    }
+
+    // Start the window exactly on a real step
+    if (!r.anchored) {
+        r.anchorPerc = perc;
+        r.anchorMs = now;
+        r.anchored = true;
+        return;
+    }
+
+    const uint64_t elapsed = now - r.anchorMs;
+    if (elapsed < MinRateWindowMs) return; // too short to be meaningful, keep accumulating
+
+    const float hours = (float) elapsed / 3600000.0f;
+    const float measured = (float) (r.anchorPerc - (int) perc) / hours;
+    r.anchorPerc = perc;
+    r.anchorMs = now;
+
+    if (measured <= 0.0f || measured > MaxPlausibleRate) return;
+
+    r.pctPerHour = r.valid ? r.pctPerHour + RateSmoothing * (measured - r.pctPerHour) : measured;
+    r.valid = true;
 }
 
 void MyApp::updateBatteryDisplay() {
     if (!battery) return;
 
-    static int16_t s_initialPerc = -1;
-    static uint32_t s_lastRateCheckTime = 0;
-    static float s_currentRate = 0.0f;
-    static bool s_wasCharging = false;
-    static bool s_hasValidRate = false;
+    const auto state = battery->getChargingState();
+    const uint64_t now = nowMs();
 
-    uint8_t perc = battery->getPerc();
-    auto state = battery->getChargingState();
-    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000ULL);
-    bool isCurrentlyCharging = (state == Battery::ChargingState::Charging);
+    // The BMS reports 100% the whole time the battery is plugged in, so a
+    // reading taken while plugged in says nothing about the real level.
+    const bool pluggedIn = (state == Battery::ChargingState::Charging ||
+                            state == Battery::ChargingState::Full);
 
-    batteryHistory[GRAPH_SAMPLES - 1] = perc;
-    updateBatteryGraph();
+    if (pluggedIn) {
+        wasPluggedIn = true;
+        rate.lastPerc = -1; // forces a fresh window after unplugging; the known rate is kept
+        rate.anchored = false;
+        recordHistory(CHARGING_SAMPLE, now);
+        updateBatteryGraph();
 
-    if (s_initialPerc == -1 || isCurrentlyCharging != s_wasCharging) {
-        s_initialPerc = perc;
-        s_lastRateCheckTime = now;
-        s_wasCharging = isCurrentlyCharging;
-        s_currentRate = 0.0f;
-        s_hasValidRate = false;
-    } else {
-        uint32_t elapsedMs = now - s_lastRateCheckTime;
-
-        if (elapsedMs >= 180000 && perc != s_initialPerc) {
-            float hours = (float)elapsedMs / 3600000.0f;
-            int16_t diff = std::abs((int16_t)perc - s_initialPerc);
-            float measuredRate = (float)diff / hours;
-
-            if (measuredRate <= 50.0f) {
-                if (!s_hasValidRate) {
-                    s_currentRate = measuredRate;
-                    s_hasValidRate = true;
+        if (state == Battery::ChargingState::Full) {
+            if (percLabel) lv_label_set_text(percLabel, "Battery: full");
+            if (timeLabel) lv_label_set_text(timeLabel, "Fully charged");
+        } else {
+            if (percLabel) lv_label_set_text(percLabel, "Battery: charging");
+            if (timeLabel) {
+                if (hasLastRealPerc) {
+                    lv_label_set_text_fmt(timeLabel, "Was %u%% when plugged in", (unsigned) lastRealPerc);
                 } else {
-                    s_currentRate = (s_currentRate * 0.8f) + (measuredRate * 0.2f);
+                    lv_label_set_text(timeLabel, "Level unknown while charging");
                 }
             }
         }
+        return;
     }
 
-    uint16_t estimatedMv = 3600 + ((uint32_t)perc * 600 / 100);
-    uint16_t volts = estimatedMv / 1000;
-    uint16_t decimals = (estimatedMv % 1000) / 10;
-
-    if (voltageLabel) {
-        lv_label_set_text_fmt(voltageLabel, "Voltage: %u.%02uV (%u%%)", volts, decimals, perc);
+    if (wasPluggedIn) {
+        wasPluggedIn = false;
+        unpluggedAtMs = now;
     }
 
-    if (timeLabel) {
-        char buf[64];
-        if (state == Battery::ChargingState::Charging) {
-            uint16_t minsToFull = ((100 - perc) * 120) / 100;
-            if (s_hasValidRate) {
-                snprintf(buf, sizeof(buf), "Chg: ~%uh %02um (+%.1f%%/h)", minsToFull / 60, minsToFull % 60, s_currentRate);
-            } else {
-                snprintf(buf, sizeof(buf), "Chg: ~%uh %02um (Calc...)", minsToFull / 60, minsToFull % 60);
-            }
-            lv_label_set_text(timeLabel, buf);
-        } else if (state == Battery::ChargingState::Full) {
-            lv_label_set_text(timeLabel, "Status: Fully Charged");
-        } else {
-            uint16_t minsRemaining = (perc * 300) / 100;
-            if (s_hasValidRate) {
-                snprintf(buf, sizeof(buf), "Rem: ~%uh %02um (%.1f%%/h)", minsRemaining / 60, minsRemaining % 60, s_currentRate);
-            } else {
-                snprintf(buf, sizeof(buf), "Rem: ~%uh %02um (Calc...)", minsRemaining / 60, minsRemaining % 60);
-            }
-            lv_label_set_text(timeLabel, buf);
-        }
+    // Right after unplugging, the reading is still falling from the fake 100%
+    const bool settling = (unpluggedAtMs != 0) && (now - unpluggedAtMs < UnplugSettleMs);
+    if (settling) {
+        recordHistory(NO_SAMPLE, now);
+        updateBatteryGraph();
+        if (percLabel) lv_label_set_text(percLabel, "Battery: --%");
+        if (timeLabel) lv_label_set_text(timeLabel, "Reading battery...");
+        return;
     }
+
+    uint8_t perc = battery->getPerc();
+    if (perc > 100) perc = 100;
+    lastRealPerc = perc;
+    hasLastRealPerc = true;
+
+    recordHistory(perc, now);
+    updateRate(perc, now);
+    updateBatteryGraph();
+
+    if (percLabel) {
+        lv_label_set_text_fmt(percLabel, "Battery: %u%%", (unsigned) perc);
+    }
+    if (!timeLabel) return;
+
+    // The time estimate comes only from the measured drain rate. Until there is one, say so.
+    if (!rate.valid) {
+        lv_label_set_text(timeLabel, "Measuring drain...");
+        return;
+    }
+
+    const uint32_t mins = (uint32_t) lroundf((float) perc / rate.pctPerHour * 60.0f);
+
+    char buf[48];
+    if (mins > 99 * 60 + 59) {
+        snprintf(buf, sizeof(buf), "Left >99h (-%.1f%%/h)", rate.pctPerHour);
+    } else {
+        snprintf(buf, sizeof(buf), "Left ~%luh %02lum (-%.1f%%/h)",
+                 (unsigned long) (mins / 60), (unsigned long) (mins % 60), rate.pctPerHour);
+    }
+    lv_label_set_text(timeLabel, buf);
 }
 
 void MyApp::updateStatusLabel(bool enabled) {
@@ -414,12 +545,16 @@ void MyApp::setLowPowerMode(bool enabled) {
         setts.motionDetection = !enabled;
 
         if (enabled) {
-            if (setts.screenBrightness > 25) {
-                savedBrightness = setts.screenBrightness;
+            // Remember the user's brightness even if it's already low,
+            // so turning low power off doesn't jump to a different value
+            savedBrightness = setts.screenBrightness;
+            hasSavedBrightness = true;
+            if (setts.screenBrightness > LowPowerBrightness) {
+                setts.screenBrightness = LowPowerBrightness;
             }
-            setts.screenBrightness = 25;
         } else {
-            setts.screenBrightness = savedBrightness;
+            setts.screenBrightness = hasSavedBrightness ? savedBrightness : FallbackBrightness;
+            hasSavedBrightness = false;
         }
 
         settings->set(setts);
@@ -439,31 +574,43 @@ void MyApp::setLowPowerMode(bool enabled) {
         }
     }
 
+    // Only turn radios back on if this screen was the one that turned them off
     if (enabled) {
-        wifi_mode_t mode;
-        if (esp_wifi_get_mode(&mode) == ESP_OK) {
-            esp_wifi_stop();
+        if (esp_wifi_stop() == ESP_OK) {
+            wifiStoppedByUs = true;
         }
-
-        if (esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_ENABLED) {
-            esp_bt_controller_disable();
+        if (esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_ENABLED &&
+            esp_bt_controller_disable() == ESP_OK) {
+            btDisabledByUs = true;
         }
     } else {
-        if (esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_INITED) {
-            esp_bt_controller_enable(ESP_BT_MODE_BLE);
+        if (btDisabledByUs) {
+            if (esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_INITED) {
+                esp_err_t err = esp_bt_controller_enable(ESP_BT_MODE_BLE);
+                if (err != ESP_OK) {
+                    ESP_LOGW(TAG, "BT re-enable failed: %s", esp_err_to_name(err));
+                }
+            }
+            btDisabledByUs = false;
         }
-
-        wifi_mode_t mode;
-        if (esp_wifi_get_mode(&mode) == ESP_OK) {
-            esp_wifi_start();
+        if (wifiStoppedByUs) {
+            esp_err_t err = esp_wifi_start();
+            if (err != ESP_OK) {
+                ESP_LOGW(TAG, "WiFi restart failed: %s", esp_err_to_name(err));
+            }
+            wifiStoppedByUs = false;
         }
     }
 
-    int targetMhz = enabled ? 80 : 240;
+    const int targetMhz = enabled ? LowPowerCpuMhz : DefaultCpuMhz;
     esp_pm_config_t pm_config = {
         .max_freq_mhz = targetMhz,
         .min_freq_mhz = targetMhz,
         .light_sleep_enable = false
     };
-    esp_pm_configure(&pm_config);
+    esp_err_t err = esp_pm_configure(&pm_config);
+    if (err != ESP_OK) {
+        // Fails with ESP_ERR_NOT_SUPPORTED when CONFIG_PM_ENABLE is off in sdkconfig
+        ESP_LOGW(TAG, "CPU clock change to %d MHz failed: %s", targetMhz, esp_err_to_name(err));
+    }
 }
