@@ -2,6 +2,7 @@
 #include "Client.h"
 #include "Server.h"
 #include "ConMan.h"
+#include "Services/WatchInfo.h"
 #include <cstring>
 #include <esp_log.h>
 #include <esp_gatt_common_api.h>
@@ -20,7 +21,8 @@ BLE::GAP::GAP(){
 		self->ble_GAP_cb(event, param);
 	});
 
-	esp_ble_gap_set_device_name("Artemis Watch"); // TOD: somewhere else, doesn't update the device name when discovering on phone-
+	// The name is set from the browser page and saved by WatchInfo; a new name shows up after the next restart
+	esp_ble_gap_set_device_name(WatchInfo::getName().c_str());
 	esp_ble_gap_config_local_icon(ESP_BLE_APPEARANCE_GENERIC_WATCH);
 
 	initSecure();
