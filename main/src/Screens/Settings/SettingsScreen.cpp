@@ -14,6 +14,9 @@
 #include "Filepaths.hpp"
 #include "LV_Interface/InputLVGL.h"
 #include "LV_Interface/FSLVGL.h"
+#include "Services/WatchInfo.h"
+#include "Services/StorageInfo.h"
+#include <cstdio>
 
 SettingsScreen::SettingsScreen() : settings(*(Settings*) Services.get(Service::Settings)), backlight(*(BacklightBrightness*) Services.get(Service::Backlight)),
 								   audio(*(ChirpSystem*) Services.get(Service::Audio)), imu(*(IMU*) Services.get(Service::IMU)),
@@ -30,6 +33,9 @@ void SettingsScreen::loop(){
 				if(timePickerModal != nullptr){
 					delete timePickerModal;
 					timePickerModal = nullptr;
+				}else if(currentPage != Menu){
+					// Back button: Storage returns to General, everything else to the category list
+					pendingPage = (currentPage == Storage) ? General : Menu;
 				}else{
 					shouldTransition = true;
 				}
@@ -40,6 +46,19 @@ void SettingsScreen::loop(){
 	}
 
 	statusBar->loop();
+
+	// The name can be changed from a browser while this page is open
+	if(currentPage == About && WatchInfo::revision() != shownNameRevision){
+		refreshAbout();
+	}
+
+	// Page switches are deferred to here so we never rebuild the input group
+	// from inside an LVGL click event handler.
+	if(pendingPage != PageCount){
+		Page page = pendingPage;
+		pendingPage = PageCount;
+		showPage(page);
+	}
 
 	if(shouldTransition){
 		transition([](){ return std::make_unique<MainMenu>(); });
@@ -83,7 +102,9 @@ void SettingsScreen::onStop(){
 	status->updateLED();
 
 	if(oldTheme != settings.get().themeData.theme){
-		lv_obj_add_flag(container, LV_OBJ_FLAG_HIDDEN);
+		for(auto page : pages){
+			lv_obj_add_flag(page, LV_OBJ_FLAG_HIDDEN);
+		}
 		lv_obj_clear_flag(*loadingText, LV_OBJ_FLAG_HIDDEN);
 		lv_obj_invalidate(*this);
 		vTaskDelay(LV_DISP_DEF_REFR_PERIOD);
@@ -101,12 +122,18 @@ void SettingsScreen::onStop(){
 
 void SettingsScreen::onStarting(){
 	auto sets = settings.get();
+	timeFormatSwitch->setValue(sets.timeFormat24h);
 	brightnessSlider->setValue(sets.screenBrightness);
 	audioSwitch->setValue(sets.notificationSounds);
 	ledSwitch->setValue(sets.ledEnable);
 	sleepSlider->setValue(sets.sleepTime);
 	motionSwitch->setValue(sets.motionDetection);
 	rotationSwitch->setValue(sets.screenRotate);
+
+	// Always open on the category list
+	pendingPage = PageCount;
+	currentPage = Menu;
+	showPage(Menu);
 }
 
 void SettingsScreen::onStart(){
@@ -118,6 +145,12 @@ void SettingsScreen::onStart(){
 	oldTheme = settings.get().themeData.theme;
 }
 
+void SettingsScreen::layoutPage(lv_obj_t* page, Theme theme){
+	const uint8_t offset = TopPadding + (theme == Theme::Theme9 ? 7 : 0);
+	lv_obj_set_size(page, 128, 128 - offset);
+	lv_obj_set_pos(page, 0, offset);
+}
+
 void SettingsScreen::updateVisuals(){
 	const Theme theme = settings.get().themeData.theme;
 
@@ -125,13 +158,18 @@ void SettingsScreen::updateVisuals(){
 		lv_obj_set_style_bg_img_src(bg, THEMED_FILE(Menu, SettingsBackground, theme), 0);
 	}
 
-	if(container != nullptr){
-		lv_obj_set_size(container, 128, 128 - TopPadding - (theme == Theme::Theme9 ? 7 : 0));
-		lv_obj_set_pos(container, 0, TopPadding + (theme == Theme::Theme9 ? 7 : 0));
+	for(auto page : pages){
+		if(page != nullptr){
+			layoutPage(page, theme);
+		}
 	}
 
 	if(statusBar != nullptr){
 		statusBar->updateVisuals();
+	}
+
+	for(auto label : navLabels){
+		label->updateVisuals();
 	}
 
 	if(timeFormatSwitch != nullptr){
@@ -170,10 +208,6 @@ void SettingsScreen::updateVisuals(){
 		rotationSwitch->updateVisuals();
 	}
 
-	if(saveAndExit != nullptr){
-		saveAndExit->updateVisuals();
-	}
-
 	if(dateFormatPicker != nullptr){
 		dateFormatPicker->updateVisuals();
 	}
@@ -181,6 +215,131 @@ void SettingsScreen::updateVisuals(){
 	if(loadingText != nullptr){
 		loadingText->updateVisuals();
 	}
+}
+
+lv_obj_t* SettingsScreen::createPage(){
+	auto page = lv_obj_create(*this);
+	layoutPage(page, settings.get().themeData.theme);
+	lv_obj_add_flag(page, LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_set_flex_flow(page, LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_flex_align(page, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_pad_gap(page, 5, 0);
+	lv_obj_set_style_pad_hor(page, 1, 0);
+	lv_obj_set_style_pad_bottom(page, 1, 0);
+	lv_obj_add_flag(page, LV_OBJ_FLAG_HIDDEN);
+	return page;
+}
+
+void SettingsScreen::addCategoryButton(const char* name, Page page){
+	auto button = new LabelElement(pages[Menu], name, [this, page](){
+		pendingPage = page;
+	}, false, LV_ALIGN_LEFT_MID);
+	navLabels.push_back(button);
+}
+
+void SettingsScreen::addBackButton(Page page, Page target){
+	auto button = new LabelElement(pages[page], "Back", [this, target](){
+		pendingPage = target;
+	}, false, LV_ALIGN_LEFT_MID);
+	navLabels.push_back(button);
+}
+
+// Read-only line of text. It's clickable only so the encoder can focus it, which lets
+// the page scroll to it; the focus outline shows where you are.
+lv_obj_t* SettingsScreen::addInfoLabel(Page page){
+	lv_obj_t* label = lv_label_create(pages[page]);
+	lv_obj_set_width(label, 120);
+	lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+	lv_obj_set_style_text_color(label, lv_color_white(), 0);
+	lv_obj_add_flag(label, LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_set_style_outline_color(label, lv_color_white(), LV_STATE_FOCUSED);
+	lv_obj_set_style_outline_width(label, 1, LV_STATE_FOCUSED);
+	lv_obj_set_style_outline_pad(label, 1, LV_STATE_FOCUSED);
+	lv_obj_set_style_outline_opa(label, LV_OPA_COVER, LV_STATE_FOCUSED);
+	return label;
+}
+
+void SettingsScreen::refreshAbout(){
+	shownNameRevision = WatchInfo::revision();
+	lv_label_set_text_fmt(aboutNameLabel, "Name: %s", WatchInfo::getName().c_str());
+	lv_label_set_text_fmt(aboutVersionLabel, "Firmware: %s", WatchInfo::FirmwareVersion);
+}
+
+static void formatBytes(char* out, size_t size, uint32_t bytes){
+	if(bytes >= 1024 * 1024){
+		snprintf(out, size, "%.1f MB", (double) bytes / (1024.0 * 1024.0));
+	}else{
+		snprintf(out, size, "%lu KB", (unsigned long) (bytes / 1024));
+	}
+}
+
+void SettingsScreen::refreshStorage(){
+	const StorageInfo info = StorageInfo::read();
+	char a[16], b[16];
+
+	if(!info.hasFiles){
+		lv_label_set_text(storageLabels[0], "Files: no storage partition");
+		lv_label_set_text(storageLabels[1], "");
+	}else if(info.filesKnown){
+		formatBytes(a, sizeof(a), info.filesUsed);
+		formatBytes(b, sizeof(b), info.filesTotal);
+		lv_label_set_text_fmt(storageLabels[0], "Used: %s of %s", a, b);
+
+		formatBytes(a, sizeof(a), info.filesTotal > info.filesUsed ? info.filesTotal - info.filesUsed : 0);
+		lv_label_set_text_fmt(storageLabels[1], "Free: %s", a);
+	}else{
+		formatBytes(a, sizeof(a), info.filesTotal);
+		lv_label_set_text_fmt(storageLabels[0], "Files: %s total", a);
+		lv_label_set_text(storageLabels[1], "Used/free unknown");
+	}
+
+	if(info.nvsKnown){
+		lv_label_set_text_fmt(storageLabels[2], "Settings: %lu%% used", (unsigned long) info.nvsUsedPercent);
+	}else{
+		lv_label_set_text(storageLabels[2], "Settings: unknown");
+	}
+
+	if(info.flashSize > 0){
+		formatBytes(a, sizeof(a), info.flashSize);
+		lv_label_set_text_fmt(storageLabels[3], "Flash chip: %s", a);
+	}else{
+		lv_label_set_text(storageLabels[3], "Flash chip: unknown");
+	}
+}
+
+void SettingsScreen::showPage(Page page){
+	const Page previous = currentPage;
+
+	for(auto p : pages){
+		lv_obj_add_flag(p, LV_OBJ_FLAG_HIDDEN);
+	}
+	lv_obj_clear_flag(pages[page], LV_OBJ_FLAG_HIDDEN);
+
+	if(page == About) refreshAbout();
+	if(page == Storage) refreshStorage();
+
+	// Only the elements on the visible page should be navigable
+	lv_group_remove_all_objs(inputGroup);
+	const uint32_t count = lv_obj_get_child_cnt(pages[page]);
+	for(uint32_t i = 0; i < count; ++i){
+		lv_group_add_obj(inputGroup, lv_obj_get_child(pages[page], i));
+	}
+
+	lv_obj_scroll_to_y(pages[page], 0, LV_ANIM_OFF);
+
+	// When returning to the menu, keep the cursor on the group we just left
+	lv_obj_t* focus = lv_obj_get_child(pages[page], 0);
+	if(page == Menu && previous >= General && previous <= About){
+		focus = lv_obj_get_child(pages[Menu], previous - 1);
+	}else if(page == General && previous == Storage && storageButton != nullptr){
+		focus = *storageButton; // back to the "Storage" row we came from
+	}
+	if(focus != nullptr){
+		lv_group_focus_obj(focus);
+	}
+
+	currentPage = page;
+	lv_obj_invalidate(*this);
 }
 
 void SettingsScreen::buildUI(){
@@ -196,15 +355,9 @@ void SettingsScreen::buildUI(){
 	lv_obj_set_style_bg_img_src(bg, THEMED_FILE(Menu, SettingsBackground, theme), 0);
 	lv_obj_set_style_bg_opa(bg, LV_OPA_COVER, 0);
 
-	container = lv_obj_create(*this);
-	lv_obj_set_size(container, 128, 128 - TopPadding - (theme == Theme::Theme9 ? 7 : 0));
-	lv_obj_set_pos(container, 0, TopPadding + (theme == Theme::Theme9 ? 7 : 0));
-	lv_obj_add_flag(container, LV_OBJ_FLAG_SCROLLABLE);
-	lv_obj_set_flex_flow(container, LV_FLEX_FLOW_COLUMN);
-	lv_obj_set_flex_align(container, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-	lv_obj_set_style_pad_gap(container, 5, 0);
-	lv_obj_set_style_pad_hor(container, 1, 0);
-	lv_obj_set_style_pad_bottom(container, 1, 0);
+	for(auto& page : pages){
+		page = createPage();
+	}
 
 	statusBar = new StatusBar(*this);
 	lv_obj_add_flag(*statusBar, LV_OBJ_FLAG_FLOATING);
@@ -212,15 +365,57 @@ void SettingsScreen::buildUI(){
 
 	auto startingSettings = settings.get();
 
-	timeFormatSwitch = new BoolElement(container, "24-hour format", [this](bool value){
+	// ---------- Menu page ----------
+	// Order must match the Page enum (General, Display, SoundLights, Motion, About)
+	addCategoryButton("General", General);
+	addCategoryButton("Display", Display);
+	addCategoryButton("Sound & Lights", SoundLights);
+	addCategoryButton("Motion", Motion);
+	addCategoryButton("About", About);
+
+	auto saveAndExit = new LabelElement(pages[Menu], "Save and Exit", [this](){
+		shouldTransition = true;
+	}, false, LV_ALIGN_LEFT_MID);
+	navLabels.push_back(saveAndExit);
+
+	// ---------- General ----------
+	timeFormatSwitch = new BoolElement(pages[General], "24-hour format", [this](bool value){
 		auto s = settings.get();
 		s.timeFormat24h = value;
 		settings.set(s);
 		statusBar->set24hFormat(value);
 	}, startingSettings.timeFormat24h);
-	lv_group_add_obj(inputGroup, *timeFormatSwitch);
 
-	themePicker = new PickerElement(container, "Change theme", (uint16_t) startingSettings.themeData.theme,
+	dateFormatPicker = new PickerElement(pages[General], "Date format", (uint16_t) startingSettings.dateFormat,
+										 "D.M.Y\nM.D.Y",
+										 [this](uint16_t selected){
+											 SettingsStruct sett = settings.get();
+											 sett.dateFormat = (DateFormat) selected;
+											 settings.set(sett);
+										 });
+
+	manualTime = new LabelElement(pages[General], "Adjust time/date", [this](){
+		timePickerModal = new TimePickerModal(this, ts.getTime(), [this](){
+			delete timePickerModal;
+			timePickerModal = nullptr;
+		});
+	}, false, LV_ALIGN_LEFT_MID);
+
+	storageButton = new LabelElement(pages[General], "Storage", [this](){
+		pendingPage = Storage;
+	}, false, LV_ALIGN_LEFT_MID);
+	navLabels.push_back(storageButton);
+
+	addBackButton(General);
+
+	// ---------- Storage (opened from General) ----------
+	for(auto& label : storageLabels){
+		label = addInfoLabel(Storage);
+	}
+	addBackButton(Storage, General);
+
+	// ---------- Display ----------
+	themePicker = new PickerElement(pages[Display], "Change theme", (uint16_t) startingSettings.themeData.theme,
 									"Default\nArcade\nAnalog\nDuotone\nMachine\nTXT\nCY-PUNK\nCipher\n1-Up",
 									[this](uint16_t selected){
 										SettingsStruct sett = settings.get();
@@ -229,39 +424,29 @@ void SettingsScreen::buildUI(){
 
 										updateVisuals();
 									});
-	lv_group_add_obj(inputGroup, *themePicker);
 
-	dateFormatPicker = new PickerElement(container, "Date format", (uint16_t) startingSettings.dateFormat,
-										 "D.M.Y\nM.D.Y",
-										 [this](uint16_t selected){
-											 SettingsStruct sett = settings.get();
-											 sett.dateFormat = (DateFormat) selected;
-											 settings.set(sett);
-										 });
-	lv_group_add_obj(inputGroup, *dateFormatPicker);
+	brightnessSlider = new SliderElement(pages[Display], "Brightness", [this](uint8_t value){
+		backlight.setBrightness(value);
+	}, startingSettings.screenBrightness);
 
-	manualTime = new LabelElement(container, "Adjust time/date", [this](){
-		timePickerModal = new TimePickerModal(this, ts.getTime(), [this](){
-			delete timePickerModal;
-			timePickerModal = nullptr;
-		});
-	}, false, LV_ALIGN_LEFT_MID);
-	lv_group_add_obj(inputGroup, *manualTime);
+	sleepSlider = new DiscreteSliderElement(pages[Display], "Sleep time", [this](uint8_t value){
+		if(value >= Settings::SleepSteps) return;
+		auto s = settings.get();
+		s.sleepTime = value;
+		settings.set(s);
+	}, std::vector<const char*>(Settings::SleepText, Settings::SleepText + Settings::SleepSteps), startingSettings.sleepTime);
 
-	audioSwitch = new BoolElement(container, "Sound", [](bool value){
+	addBackButton(Display);
+
+	// ---------- Sound & Lights ----------
+	audioSwitch = new BoolElement(pages[SoundLights], "Sound", [](bool value){
 		if(value){
 			auto status = (StatusCenter*) Services.get(Service::Status);
 			status->beep();
 		}
 	}, startingSettings.notificationSounds);
-	lv_group_add_obj(inputGroup, *audioSwitch);
 
-	brightnessSlider = new SliderElement(container, "Brightness", [this](uint8_t value){
-		backlight.setBrightness(value);
-	}, startingSettings.screenBrightness);
-	lv_group_add_obj(inputGroup, *brightnessSlider);
-
-	ledSwitch = new BoolElement(container, "LED enable", [this](bool value){
+	ledSwitch = new BoolElement(pages[SoundLights], "LED enable", [this](bool value){
 		auto s = settings.get();
 		s.ledEnable = value;
 		settings.set(s);
@@ -272,44 +457,48 @@ void SettingsScreen::buildUI(){
 		if(value){
 			status->blink();
 		}
-	}, startingSettings.notificationSounds);
-	lv_group_add_obj(inputGroup, *ledSwitch);
+	}, startingSettings.ledEnable);
 
-	sleepSlider = new DiscreteSliderElement(container, "Sleep time", [this](uint8_t value){
-		if(value >= Settings::SleepSteps) return;
-		auto s = settings.get();
-		s.sleepTime = value;
-		settings.set(s);
-	}, std::vector<const char*>(Settings::SleepText, Settings::SleepText + Settings::SleepSteps), startingSettings.sleepTime);
-	lv_group_add_obj(inputGroup, *sleepSlider);
+	addBackButton(SoundLights);
 
-	motionSwitch = new BoolElement(container, "Tilt to wake", [this](bool value){
+	// ---------- Motion ----------
+	motionSwitch = new BoolElement(pages[Motion], "Tilt to wake", [this](bool value){
 		auto s = settings.get();
 		s.motionDetection = value;
 		settings.set(s);
-	}, startingSettings.notificationSounds);
-	lv_group_add_obj(inputGroup, *motionSwitch);
+	}, startingSettings.motionDetection);
 
-	rotationSwitch = new BoolElement(container, "Left-hand mode", [this](bool value){
+	rotationSwitch = new BoolElement(pages[Motion], "Left-hand mode", [this](bool value){
 		auto s = settings.get();
-		s.motionDetection = value;
+		s.screenRotate = value;
 		settings.set(s);
 		lvgl->rotateScreen(value);
 		lv_obj_invalidate(*this);
 		InputLVGL::getInstance()->invertDirections(value);
 	}, startingSettings.screenRotate);
-	lv_group_add_obj(inputGroup, *rotationSwitch);
 
-	saveAndExit = new LabelElement(container, "Save and Exit", [this](){
-		shouldTransition = true;
-	}, false, LV_ALIGN_LEFT_MID);
-	lv_group_add_obj(inputGroup, *saveAndExit);
+	addBackButton(Motion);
 
-	for(int i = 0; i < lv_obj_get_child_cnt(container); ++i){
-		lv_obj_add_flag(lv_obj_get_child(container, i), LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+	// ---------- About ----------
+	aboutNameLabel = addInfoLabel(About);
+	aboutVersionLabel = addInfoLabel(About);
+	lv_obj_t* aboutHint = addInfoLabel(About);
+	lv_label_set_text(aboutHint, "Rename it from a browser over Bluetooth");
+	lv_obj_set_style_text_opa(aboutHint, LV_OPA_70, 0);
+	addBackButton(About);
+	refreshAbout();
+
+	// Scroll each page to follow the focused element
+	for(auto page : pages){
+		const uint32_t count = lv_obj_get_child_cnt(page);
+		for(uint32_t i = 0; i < count; ++i){
+			lv_obj_add_flag(lv_obj_get_child(page, i), LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+		}
 	}
 
 	loadingText = new LabelElement(*this, "Loading...", [](){}, false, LV_ALIGN_CENTER);
 	lv_obj_set_align(*loadingText, LV_ALIGN_CENTER);
 	lv_obj_add_flag(*loadingText, LV_OBJ_FLAG_HIDDEN);
+
+	showPage(Menu);
 }
