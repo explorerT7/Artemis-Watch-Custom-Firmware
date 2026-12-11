@@ -51,7 +51,14 @@ WatchInfoSerial::WatchInfoSerial() : Threaded("WatchSerial", 4 * 1024){
 		return;
 	}
 	start();
+	// printf, not ESP_LOG: shows up even if log levels hide everything else
+#if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
+	printf("WatchInfoSerial: listening on USB Serial/JTAG\n");
 #else
+	printf("WatchInfoSerial: listening on UART %d\n", (int) CONFIG_ESP_CONSOLE_UART_NUM);
+#endif
+#else
+	printf("WatchInfoSerial: console isn't USB Serial/JTAG or UART, USB rename is off\n");
 	ESP_LOGW(TAG, "Console isn't USB Serial/JTAG or UART, USB rename is off");
 #endif
 }
@@ -92,6 +99,7 @@ void WatchInfoSerial::handleLine(const std::string& text){
 	const size_t at = text.find(Marker);
 	if(at == std::string::npos) return;
 	const std::string cmd = text.substr(at + Marker.size());
+	printf("WatchInfoSerial: got command \"%s\"\n", cmd.c_str());
 
 	if(cmd == "GET"){
 		sendInfo();
