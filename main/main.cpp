@@ -42,6 +42,8 @@
 #include "Screens/LowPower/MyApp.h"
 #include "Screens/PerseCtrl/TCPClient.h"
 #include "Services/BatteryTelemetry.h"
+#include "Services/WatchInfoService.h"
+#include "Services/WatchInfoSerial.h"
 #include "Services/Survival.h"
 #include "Screens/Survival/SurvivalScreen.h"
 
@@ -208,6 +210,8 @@ void init(){
 	auto phone = new Phone(server, client);
 	// Must be created before server->start(): the server only registers services that exist at that point
 	auto batteryTelemetry = new BatteryTelemetry(server, battery);
+	auto watchInfoService = new WatchInfoService(server);
+	auto watchInfoSerial = new WatchInfoSerial();
 	server->start();
 	Services.set(Service::Phone, phone);
 
