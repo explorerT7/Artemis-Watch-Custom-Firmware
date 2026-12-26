@@ -1,23 +1,29 @@
-# The following lines of boilerplate have to be in your project's
-# CMakeLists in this exact order for cmake to work correctly
-cmake_minimum_required(VERSION 3.16)
+file(GLOB_RECURSE SOURCES "src/**.cpp" "src/**.c")
 
-set(CMAKE_CXX_STANDARD 20)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(CONFIG_CM_BUILD_FIRMWARE)
+    set(ENTRY "main.cpp")
+elseif(CONFIG_CM_EXAMPLE_ANCS)
+    set(ENTRY "../examples/ancs.cpp")
+elseif(CONFIG_CM_EXAMPLE_IMU)
+    set(ENTRY "../examples/IMU.cpp")
+elseif(CONFIG_CM_EXAMPLE_ANDROID)
+    set(ENTRY "../examples/android.cpp")
+elseif(CONFIG_CM_EXAMPLE_GATT_SERVER)
+    set(ENTRY "../examples/GATT_Server.cpp")
+elseif(CONFIG_CM_EXAMPLE_GYRO)
+    file(GLOB_RECURSE ENTRY "../examples/Gyro/**.cpp")
+    list(APPEND ENTRY "../examples/Gyro/main.cpp")
+elseif(CONFIG_CM_TEST_SLEEP)
+    set(ENTRY "../examples/Sleep.cpp")
+elseif(CONFIG_CM_TEST_SLEEP_WAKE)
+    set(ENTRY "../examples/Sleep_Wake.cpp")
+elseif(CONFIG_CM_TEST_SLEEP_WAKE_INT)
+    set(ENTRY "../examples/Sleep_Wake_Interrupt.cpp")
+endif()
 
-set(IDF_TARGET esp32s3)
+file(GLOB_RECURSE LIBS "lib/*/src/**.cpp" "lib/*/src/**.c")
+set(LIBS_INCL "lib/mjson/src" "lib/glm/glm")
 
-add_compile_definitions("LV_TICK_CUSTOM_SYS_TIME_EXPR=(esp_timer_get_time() / 1000LL)")
+idf_component_register(SRCS ${ENTRY} ${SOURCES} ${LIBS} INCLUDE_DIRS "src" ${LIBS_INCL})
 
-# Bluedroid's GATT-client notify registration table defaults to BTA_GATTC_CONN_MAX
-# (= CONFIG_BT_ACL_CONNECTIONS = 4) in this IDF, which is exactly the number of notify
-# characteristics registered when a phone connects (ANCS Notification Source, ANCS Data
-# Source, AMS Entity Update, Current Time). Zero headroom means a single stale slot
-# (e.g. leaked across an iPhone RPA rotation) fails the last registrations with
-# "Max Notification Reached" and silently kills ANCS. This IDF has no Kconfig option
-# for it (newer IDFs expose CONFIG_BT_GATTC_NOTIF_REG_MAX, default 5), so raise the
-# #ifndef-guarded macro project-wide instead.
-add_compile_definitions("BTA_GATTC_NOTIF_REG_MAX=8")
-
-include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-project(Artemis-Firmware)
+spiffs_create_partition_image(storage ../spiffs_image FLASH_IN_PROJECT)
