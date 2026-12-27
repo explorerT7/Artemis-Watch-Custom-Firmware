@@ -18,6 +18,9 @@
 #include "Services/StorageInfo.h"
 #include <cstdio>
 
+// The first line of the text-only pages (About, Storage) sat slightly under the status bar
+static constexpr uint8_t InfoPageTopPadding = 3;
+
 SettingsScreen::SettingsScreen() : settings(*(Settings*) Services.get(Service::Settings)), backlight(*(BacklightBrightness*) Services.get(Service::Backlight)),
 								   audio(*(ChirpSystem*) Services.get(Service::Audio)), imu(*(IMU*) Services.get(Service::IMU)),
 								   ts(*(Time*) Services.get(Service::Time)), queue(4){
