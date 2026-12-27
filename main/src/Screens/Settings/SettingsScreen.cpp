@@ -237,6 +237,19 @@ void SettingsScreen::addCategoryButton(const char* name, Page page){
 	navLabels.push_back(button);
 }
 
+// The part of a row that takes encoder input. Usually that's the row itself, but a PickerElement
+// row contains a roller, and the roller is what has to be in the input group to be turned.
+static lv_obj_t* focusTarget(lv_obj_t* row){
+	const uint32_t count = lv_obj_get_child_cnt(row);
+	for(uint32_t i = 0; i < count; ++i){
+		lv_obj_t* child = lv_obj_get_child(row, i);
+		if(lv_obj_check_type(child, &lv_roller_class)){
+			return child;
+		}
+	}
+	return row;
+}
+
 void SettingsScreen::addBackButton(Page page, Page target){
 	auto button = new LabelElement(pages[page], "Back", [this, target](){
 		pendingPage = target;
@@ -318,17 +331,19 @@ void SettingsScreen::showPage(Page page){
 	if(page == About) refreshAbout();
 	if(page == Storage) refreshStorage();
 
-	// Only the elements on the visible page should be navigable
+	// Only the elements on the visible page should be navigable.
+	// Leave edit mode first, so a picker that was being turned doesn't leave the next page in it.
+	lv_group_set_editing(inputGroup, false);
 	lv_group_remove_all_objs(inputGroup);
 	const uint32_t count = lv_obj_get_child_cnt(pages[page]);
 	for(uint32_t i = 0; i < count; ++i){
-		lv_group_add_obj(inputGroup, lv_obj_get_child(pages[page], i));
+		lv_group_add_obj(inputGroup, focusTarget(lv_obj_get_child(pages[page], i)));
 	}
 
 	lv_obj_scroll_to_y(pages[page], 0, LV_ANIM_OFF);
 
 	// When returning to the menu, keep the cursor on the group we just left
-	lv_obj_t* focus = lv_obj_get_child(pages[page], 0);
+	lv_obj_t* focus = focusTarget(lv_obj_get_child(pages[page], 0));
 	if(page == Menu && previous >= General && previous <= About){
 		focus = lv_obj_get_child(pages[Menu], previous - 1);
 	}else if(page == General && previous == Storage && storageButton != nullptr){
@@ -386,7 +401,7 @@ void SettingsScreen::buildUI(){
 		statusBar->set24hFormat(value);
 	}, startingSettings.timeFormat24h);
 
-	dateFormatPicker = new PickerElement(pages[General], "Date format", (uint16_t) startingSettings.dateFormat,
+	dateFormatPicker = new PickerElement(pages[General], "Date", (uint16_t) startingSettings.dateFormat,
 										 "D.M.Y\nM.D.Y",
 										 [this](uint16_t selected){
 											 SettingsStruct sett = settings.get();
@@ -413,9 +428,10 @@ void SettingsScreen::buildUI(){
 		label = addInfoLabel(Storage);
 	}
 	addBackButton(Storage, General);
+	lv_obj_set_style_pad_top(pages[Storage], InfoPageTopPadding, 0);
 
 	// ---------- Display ----------
-	themePicker = new PickerElement(pages[Display], "Change theme", (uint16_t) startingSettings.themeData.theme,
+	themePicker = new PickerElement(pages[Display], "Theme", (uint16_t) startingSettings.themeData.theme,
 									"Default\nArcade\nAnalog\nDuotone\nMachine\nTXT\nCY-PUNK\nCipher\n1-Up",
 									[this](uint16_t selected){
 										SettingsStruct sett = settings.get();
@@ -486,13 +502,16 @@ void SettingsScreen::buildUI(){
 	lv_label_set_text(aboutHint, "Rename it from a browser over Bluetooth");
 	lv_obj_set_style_text_opa(aboutHint, LV_OPA_70, 0);
 	addBackButton(About);
+	lv_obj_set_style_pad_top(pages[About], InfoPageTopPadding, 0);
 	refreshAbout();
 
 	// Scroll each page to follow the focused element
 	for(auto page : pages){
 		const uint32_t count = lv_obj_get_child_cnt(page);
 		for(uint32_t i = 0; i < count; ++i){
-			lv_obj_add_flag(lv_obj_get_child(page, i), LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+			lv_obj_t* row = lv_obj_get_child(page, i);
+			lv_obj_add_flag(row, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+			lv_obj_add_flag(focusTarget(row), LV_OBJ_FLAG_SCROLL_ON_FOCUS); // the roller inside a picker row
 		}
 	}
 
