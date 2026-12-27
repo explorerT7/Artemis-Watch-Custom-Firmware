@@ -15,6 +15,7 @@ public:
 
 private:
 	void buildStyles();
+	void applyStyles();
 	void buildUI(const std::string& name);
 	static void animFunc(void* var, int32_t val);
 	void startAnim(lv_obj_t* target);
