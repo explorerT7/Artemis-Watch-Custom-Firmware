@@ -20,11 +20,32 @@ void PickerElement::updateVisuals(){
 	lv_style_set_border_color(focusedStyle, settings->get().themeData.primaryColor);
 	lv_style_set_text_color(labelStyle, settings->get().themeData.highlightColor);
 
-	lv_obj_add_style(*this, focusedStyle, LV_PART_MAIN | LV_STATE_FOCUSED);
-	lv_obj_add_style(label, labelStyle, 0);
-	lv_obj_add_style(picker, defaultStyle, LV_PART_MAIN | LV_STATE_DEFAULT);
-	lv_obj_add_style(picker, focusedStyle, LV_PART_MAIN | LV_STATE_FOCUSED);
-	lv_obj_add_style(picker, labelStyle, LV_PART_MAIN | LV_STATE_FOCUSED | LV_STATE_DEFAULT);
+	applyStyles();
+}
+
+// (Re)adds every style. Removing first means calling this again doesn't stack up duplicates.
+void PickerElement::applyStyles(){
+	auto apply = [](lv_obj_t* target, lv_style_t* style, lv_style_selector_t selector){
+		lv_obj_remove_style(target, style, selector);
+		lv_obj_add_style(target, style, selector);
+	};
+
+	apply(*this, defaultStyle, LV_PART_MAIN | LV_STATE_DEFAULT);
+	apply(*this, focusedStyle, LV_PART_MAIN | LV_STATE_FOCUSED);
+	apply(label, labelStyle, 0);
+
+	apply(picker, defaultStyle, LV_PART_MAIN | LV_STATE_DEFAULT);
+	apply(picker, focusedStyle, LV_PART_MAIN | LV_STATE_FOCUSED);
+
+	// DEFAULT is 0, so "FOCUSED | DEFAULT" is just FOCUSED and the roller's text style was only
+	// applied while focused. It has to be added once per state.
+	apply(picker, labelStyle, LV_PART_MAIN | LV_STATE_DEFAULT);
+	apply(picker, labelStyle, LV_PART_MAIN | LV_STATE_FOCUSED);
+
+	// The default style pads the roller by 3 and the text style by 1, so the roller changed size
+	// whenever focus moved and its text no longer fit the row. Same padding in both states.
+	lv_obj_set_style_pad_all(picker, 1, LV_PART_MAIN | LV_STATE_DEFAULT);
+	lv_obj_set_style_pad_all(picker, 1, LV_PART_MAIN | LV_STATE_FOCUSED);
 }
 
 void PickerElement::buildStyles(){
@@ -51,12 +72,8 @@ void PickerElement::buildStyles(){
 }
 
 void PickerElement::buildUI(const std::string& name){
-	lv_obj_add_style(*this, defaultStyle, LV_PART_MAIN | LV_STATE_DEFAULT);
-	lv_obj_add_style(*this, focusedStyle, LV_PART_MAIN | LV_STATE_FOCUSED);
-
 	label = lv_label_create(*this);
 	lv_obj_align(label, LV_ALIGN_LEFT_MID, 0, 0);
-	lv_obj_add_style(label, labelStyle, 0);
 	lv_label_set_text(label, name.c_str());
 
 	picker = lv_roller_create(*this);
@@ -65,9 +82,7 @@ void PickerElement::buildUI(const std::string& name){
 	lv_roller_set_selected(picker, startingIndex, LV_ANIM_OFF);
 	lv_obj_align(picker, LV_ALIGN_RIGHT_MID, 0, 0);
 
-	lv_obj_add_style(picker, defaultStyle, LV_PART_MAIN | LV_STATE_DEFAULT);
-	lv_obj_add_style(picker, focusedStyle, LV_PART_MAIN | LV_STATE_FOCUSED);
-	lv_obj_add_style(picker, labelStyle, LV_PART_MAIN | LV_STATE_FOCUSED | LV_STATE_DEFAULT);
+	applyStyles();
 	lv_obj_set_style_text_align(picker, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_FOCUSED | LV_STATE_DEFAULT);
 	lv_obj_set_style_pad_hor(picker, 1, LV_PART_SELECTED);
 	lv_obj_set_style_radius(picker, 3, LV_PART_MAIN | LV_STATE_DEFAULT);
