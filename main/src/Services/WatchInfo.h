@@ -19,7 +19,7 @@ namespace WatchInfo {
 	// 1-MaxNameLength printable ASCII characters. Safe to call from any task.
 	bool setName(std::string name);
 
-	static bool isValidName(const std::string& name){
+	inline bool isValidName(const std::string& name){
 		if(name.empty() || name.size() > MaxNameLength) return false;
 		for(char c : name){
 			if(c < 0x20 || c > 0x7E) return false;
