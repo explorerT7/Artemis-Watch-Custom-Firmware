@@ -10,7 +10,6 @@
 #include "LV_Interface/InputLVGL.h"
 #include "Screens/Lander/LunarLander.h"
 #include "Services/StatusCenter.h"
-#include "Screens/LowPower/MyApp.h"
 
 uint8_t  MainMenu::lastIndex = UINT8_MAX;
 
@@ -137,7 +136,6 @@ void MainMenu::setupItemPaths(Theme theme){
 	ItemInfos[4].iconAltPath = THEMED_FILE(Menu, Connection, theme);
 	ItemInfos[5].iconPath = THEMED_FILE(Menu, Rover, theme);
 	ItemInfos[6].iconPath = THEMED_FILE(Menu, Settings, theme);
-	ItemInfos[7].iconPath = THEMED_FILE(Menu, Settings, theme); // Low Power
 }
 
 void MainMenu::resetMenuIndex(){
