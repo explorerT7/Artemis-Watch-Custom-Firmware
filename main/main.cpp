@@ -39,9 +39,9 @@
 #include "Filepaths.hpp"
 #include "Screens/Lander/LunarLander.h"
 #include "Screens/PerseCtrl/WiFiSTA.h"
-#include "Screens/LowPower/MyApp.h"
 #include "Screens/PerseCtrl/TCPClient.h"
 #include "Services/BatteryTelemetry.h"
+#include "Services/LowPower.h"
 #include "Services/WatchInfoService.h"
 #include "Services/WatchInfoSerial.h"
 #include "Services/Survival.h"
@@ -88,6 +88,7 @@ void setLEDs(){
 }
 
 void init(){
+	LowPower::onBoot(); // let go of the pin holds deep sleep leaves behind, before the backlight starts
 	setLEDs();
 	gpio_install_isr_service(ESP_INTR_FLAG_LOWMED | ESP_INTR_FLAG_IRAM);
 
