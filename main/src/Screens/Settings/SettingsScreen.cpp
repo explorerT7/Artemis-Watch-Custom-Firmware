@@ -292,17 +292,29 @@ void SettingsScreen::addCategoryButton(const char* name, Page page){
 	navLabels.push_back(button);
 }
 
-// The part of a row that takes encoder input. Usually that's the row itself, but a PickerElement
-// row contains a roller, and the roller is what has to be in the input group to be turned.
-static lv_obj_t* focusTarget(lv_obj_t* row){
-	const uint32_t count = lv_obj_get_child_cnt(row);
+// Looks inside a row for the widget that takes dial input: a slider or a roller.
+static lv_obj_t* findInputWidget(lv_obj_t* obj, int depth){
+	const uint32_t count = lv_obj_get_child_cnt(obj);
 	for(uint32_t i = 0; i < count; ++i){
-		lv_obj_t* child = lv_obj_get_child(row, i);
-		if(lv_obj_check_type(child, &lv_roller_class)){
+		lv_obj_t* child = lv_obj_get_child(obj, i);
+		if(lv_obj_check_type(child, &lv_slider_class) || lv_obj_check_type(child, &lv_roller_class)){
 			return child;
 		}
+		if(depth > 0){
+			lv_obj_t* found = findInputWidget(child, depth - 1);
+			if(found != nullptr) return found;
+		}
 	}
-	return row;
+	return nullptr;
+}
+
+// The part of a row that takes encoder input. Usually that's the row itself, but the sliders and
+// pickers keep a slider or roller inside the row, and that inner widget is what has to be in the
+// input group to be turned. With only the row in the group, pressing it starts "scroll this
+// object" mode, which does nothing and leaves the dial stuck.
+static lv_obj_t* focusTarget(lv_obj_t* row){
+	lv_obj_t* inner = findInputWidget(row, 2);
+	return inner != nullptr ? inner : row;
 }
 
 void SettingsScreen::addBackButton(Page page, Page target){
@@ -320,6 +332,9 @@ lv_obj_t* SettingsScreen::addInfoLabel(Page page){
 	lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
 	lv_obj_set_style_text_color(label, lv_color_white(), 0);
 	lv_obj_add_flag(label, LV_OBJ_FLAG_CLICKABLE);
+	// A scrollable object that gets pressed puts the dial into scroll mode and it stops moving the
+	// focus, so this line must not be scrollable. Pressing it then just does nothing.
+	lv_obj_clear_flag(label, LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_style_outline_color(label, lv_color_white(), LV_STATE_FOCUSED);
 	lv_obj_set_style_outline_width(label, 1, LV_STATE_FOCUSED);
 	lv_obj_set_style_outline_pad(label, 1, LV_STATE_FOCUSED);
