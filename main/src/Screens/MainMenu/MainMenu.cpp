@@ -210,7 +210,6 @@ void MainMenu::onClick(){
 			[](){ },
 			[this](){ transition([](){ return std::make_unique<PerseCtrlScreen>(); }); },
 			[this](){ transition([](){ return std::make_unique<SettingsScreen>(); }); },
-			[this](){ transition([](){ return std::make_unique<MyApp>(); }); } // 7: Low Power
 	};
 
 	launcher[index]();
