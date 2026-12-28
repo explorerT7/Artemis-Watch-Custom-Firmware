@@ -16,10 +16,26 @@
 #include "LV_Interface/FSLVGL.h"
 #include "Services/WatchInfo.h"
 #include "Services/StorageInfo.h"
+#include "Services/BatteryMonitor.h"
+#include "Services/LowPower.h"
+#include "Devices/Battery.h"
 #include <cstdio>
+#include <cstring>
+#include <esp_timer.h>
 
 // The first line of the text-only pages (About, Storage) sat slightly under the status bar
 static constexpr uint8_t InfoPageTopPadding = 3;
+
+// Low power mode dims the screen and turns tilt-to-wake off. What was set before is remembered here,
+// so switching it off puts it back, and so the user's real choices are what gets saved to flash.
+static constexpr uint8_t LowPowerBrightness = 25;
+static constexpr uint8_t FallbackBrightness = 100; // only used if the earlier value was never seen
+static bool hasSavedPrefs = false;
+static uint8_t savedBrightness = 0;
+static bool savedMotion = true;
+
+static constexpr uint64_t BatteryUpdateIntervalMs = 1000;
+static constexpr uint8_t UnknownBar = 0xFD; // not a value a bar can have: forces the first draw
 
 SettingsScreen::SettingsScreen() : settings(*(Settings*) Services.get(Service::Settings)), backlight(*(BacklightBrightness*) Services.get(Service::Backlight)),
 								   audio(*(ChirpSystem*) Services.get(Service::Audio)), imu(*(IMU*) Services.get(Service::IMU)),
@@ -29,7 +45,8 @@ SettingsScreen::SettingsScreen() : settings(*(Settings*) Services.get(Service::S
 
 void SettingsScreen::loop(){
 	Event evt{};
-	if(queue.get(evt, 0)){
+	bool batteryChanged = false;
+	while(queue.get(evt, 0)){
 		if(evt.facility == Facility::Input){
 			auto eventData = (Input::Data*) evt.data;
 			if(eventData->btn == Input::Alt && eventData->action == Input::Data::Press){
@@ -43,12 +60,21 @@ void SettingsScreen::loop(){
 					shouldTransition = true;
 				}
 			}
+		}else if(evt.facility == Facility::Battery){
+			batteryChanged = true;
 		}
 
 		free(evt.data);
 	}
 
 	statusBar->loop();
+
+	// Battery numbers: once a second, and right away on a battery event
+	const uint64_t nowMs = (uint64_t) (esp_timer_get_time() / 1000);
+	if(batteryChanged || nowMs - lastBatteryUpdateMs >= BatteryUpdateIntervalMs){
+		lastBatteryUpdateMs = nowMs;
+		updateBattery();
+	}
 
 	// The name can be changed from a browser while this page is open
 	if(currentPage == About && WatchInfo::revision() != shownNameRevision){
@@ -84,17 +110,33 @@ void SettingsScreen::onStop(){
 	savedSettings.motionDetection = motionSwitch->getValue();
 	savedSettings.screenRotate = rotationSwitch->getValue();
 	savedSettings.timeFormat24h = timeFormatSwitch->getValue();
-	settings.set(savedSettings);
-	settings.store();
+	if(LowPower::isActive() && hasSavedPrefs){
+		// Low power is only meant to last until it's switched off, so save the user's real
+		// brightness and tilt-to-wake choice to flash, and keep the dimmed values in memory only.
+		SettingsStruct persisted = savedSettings;
+		persisted.screenBrightness = savedBrightness;
+		persisted.motionDetection = savedMotion;
+		settings.set(persisted);
+		settings.store();
+		settings.set(savedSettings);
+	}else{
+		settings.set(savedSettings);
+		settings.store();
+	}
 
 	backlight.setBrightness(brightnessSlider->getValue());
-	imu.enableTiltDetection(motionSwitch->getValue());
+	// While low power is on the IMU is shut down; leave it alone
+	if(!LowPower::isActive()){
+		imu.enableTiltDetection(motionSwitch->getValue());
+	}
 	lvgl->rotateScreen(rotationSwitch->getValue());
 	InputLVGL::getInstance()->invertDirections(rotationSwitch->getValue());
-	if(rotationSwitch->getValue()){
-		imu.setWristPosition(IMU::WatchPosition::FaceUp);
-	}else{
-		imu.setWristPosition(IMU::WatchPosition::FaceDown);
+	if(!LowPower::isActive()){
+		if(rotationSwitch->getValue()){
+			imu.setWristPosition(IMU::WatchPosition::FaceUp);
+		}else{
+			imu.setWristPosition(IMU::WatchPosition::FaceDown);
+		}
 	}
 	//TODO - apply sleep time
 
@@ -132,6 +174,7 @@ void SettingsScreen::onStarting(){
 	sleepSlider->setValue(sets.sleepTime);
 	motionSwitch->setValue(sets.motionDetection);
 	rotationSwitch->setValue(sets.screenRotate);
+	lowPowerSwitch->setValue(LowPower::isActive());
 
 	// Always open on the category list
 	pendingPage = PageCount;
@@ -141,6 +184,7 @@ void SettingsScreen::onStarting(){
 
 void SettingsScreen::onStart(){
 	Events::listen(Facility::Input, &queue);
+	Events::listen(Facility::Battery, &queue);
 
 	auto status = (StatusCenter*) Services.get(Service::Status);
 	status->blockAudio(true);
@@ -213,6 +257,14 @@ void SettingsScreen::updateVisuals(){
 
 	if(dateFormatPicker != nullptr){
 		dateFormatPicker->updateVisuals();
+	}
+
+	if(lowPowerSwitch != nullptr){
+		lowPowerSwitch->updateVisuals();
+	}
+
+	if(graphContainer != nullptr){
+		lv_obj_set_style_border_color(graphContainer, settings.get().themeData.primaryColor, 0);
 	}
 
 	if(loadingText != nullptr){
@@ -332,6 +384,7 @@ void SettingsScreen::showPage(Page page){
 	lv_obj_clear_flag(pages[page], LV_OBJ_FLAG_HIDDEN);
 
 	if(page == About) refreshAbout();
+	if(page == BatteryPage) updateBattery();
 	if(page == Storage) refreshStorage();
 
 	// Only the elements on the visible page should be navigable.
@@ -384,11 +437,12 @@ void SettingsScreen::buildUI(){
 	auto startingSettings = settings.get();
 
 	// ---------- Menu page ----------
-	// Order must match the Page enum (General, Display, SoundLights, Motion, About)
+	// Order must match the Page enum (General, Display, SoundLights, Motion, BatteryPage, About)
 	addCategoryButton("General", General);
 	addCategoryButton("Display", Display);
 	addCategoryButton("Sound & Lights", SoundLights);
 	addCategoryButton("Motion", Motion);
+	addCategoryButton("Battery", BatteryPage);
 	addCategoryButton("About", About);
 
 	auto saveAndExit = new LabelElement(pages[Menu], "Save and Exit", [this](){
@@ -498,6 +552,23 @@ void SettingsScreen::buildUI(){
 
 	addBackButton(Motion);
 
+	// ---------- Battery ----------
+	percLabel = addInfoLabel(BatteryPage);
+	timeLabel = addInfoLabel(BatteryPage);
+
+	lowPowerSwitch = new BoolElement(pages[BatteryPage], "Low power", [this](bool value){
+		setLowPower(value);
+	}, LowPower::isActive());
+
+	deepSleepButton = new LabelElement(pages[BatteryPage], "Deep sleep", [](){
+		LowPower::deepSleep(); // only returns if the watch can't sleep
+	}, false, LV_ALIGN_LEFT_MID);
+	navLabels.push_back(deepSleepButton);
+
+	createBatteryGraph();
+	addBackButton(BatteryPage);
+	lv_obj_set_style_pad_top(pages[BatteryPage], InfoPageTopPadding, 0);
+
 	// ---------- About ----------
 	aboutNameLabel = addInfoLabel(About);
 	aboutVersionLabel = addInfoLabel(About);
@@ -522,5 +593,117 @@ void SettingsScreen::buildUI(){
 	lv_obj_set_align(*loadingText, LV_ALIGN_CENTER);
 	lv_obj_add_flag(*loadingText, LV_OBJ_FLAG_HIDDEN);
 
+	updateBattery();
 	showPage(Menu);
+}
+
+// ---------- Battery page ----------
+
+static void setLabelText(lv_obj_t* label, const char* text){
+	if(label != nullptr && strcmp(lv_label_get_text(label), text) != 0){
+		lv_label_set_text(label, text);
+	}
+}
+
+void SettingsScreen::updateBattery(){
+	BatteryMonitor::update((Battery*) Services.get(Service::Battery));
+	setLabelText(percLabel, BatteryMonitor::percText());
+	setLabelText(timeLabel, BatteryMonitor::timeText());
+	updateBatteryGraph();
+}
+
+void SettingsScreen::createBatteryGraph(){
+	static_assert(GraphBars == BatteryMonitor::GraphSamples, "graph needs one bar per sample");
+
+	// 120x90 panel; with 1px border + 4px padding the inner area is 110x80
+	graphContainer = lv_obj_create(pages[BatteryPage]);
+	lv_obj_set_size(graphContainer, 120, 90);
+	lv_obj_set_style_bg_opa(graphContainer, LV_OPA_TRANSP, 0);
+	lv_obj_set_style_border_width(graphContainer, 1, 0);
+	lv_obj_set_style_border_color(graphContainer, settings.get().themeData.primaryColor, 0);
+	lv_obj_set_style_pad_all(graphContainer, 4, 0);
+
+	// Focusable, so the encoder can scroll down to it like to any other row
+	lv_obj_add_flag(graphContainer, LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_clear_flag(graphContainer, LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_set_style_outline_color(graphContainer, lv_color_white(), LV_STATE_FOCUSED);
+	lv_obj_set_style_outline_width(graphContainer, 1, LV_STATE_FOCUSED);
+	lv_obj_set_style_outline_pad(graphContainer, 1, LV_STATE_FOCUSED);
+	lv_obj_set_style_outline_opa(graphContainer, LV_OPA_COVER, LV_STATE_FOCUSED);
+
+	const lv_coord_t barWidth = 6;
+	const lv_coord_t gap = 3;
+	const lv_coord_t startX = 3;
+
+	for(uint8_t i = 0; i < GraphBars; i++){
+		graphBars[i] = lv_obj_create(graphContainer);
+		lv_obj_set_width(graphBars[i], barWidth);
+		lv_obj_set_style_border_width(graphBars[i], 0, 0);
+		lv_obj_set_style_radius(graphBars[i], 1, 0);
+		lv_obj_clear_flag(graphBars[i], LV_OBJ_FLAG_SCROLLABLE);
+		lv_obj_clear_flag(graphBars[i], LV_OBJ_FLAG_CLICKABLE);
+		lv_obj_add_flag(graphBars[i], LV_OBJ_FLAG_HIDDEN); // hidden until there's a real reading
+		lv_obj_align(graphBars[i], LV_ALIGN_BOTTOM_LEFT, startX + i * (barWidth + gap), 0);
+		shownBars[i] = UnknownBar;
+	}
+}
+
+void SettingsScreen::updateBatteryGraph(){
+	if(graphContainer == nullptr) return;
+
+	const lv_coord_t maxHeight = 80;
+	const uint8_t* values = BatteryMonitor::history();
+
+	for(uint8_t i = 0; i < GraphBars; i++){
+		const uint8_t value = values[i];
+		if(value == shownBars[i]) continue; // only redraw bars that changed
+		shownBars[i] = value;
+
+		lv_obj_t* bar = graphBars[i];
+		if(value == BatteryMonitor::NoSample){
+			lv_obj_add_flag(bar, LV_OBJ_FLAG_HIDDEN);
+			continue;
+		}
+		lv_obj_clear_flag(bar, LV_OBJ_FLAG_HIDDEN);
+
+		if(value == BatteryMonitor::ChargingSample){
+			// Level is unknown while charging, so draw a short marker, not a fake 100% bar
+			lv_obj_set_height(bar, 6);
+			lv_obj_set_style_bg_color(bar, lv_color_hex(0x89B4FA), 0);
+			continue;
+		}
+
+		const uint8_t level = value > 100 ? 100 : value;
+		lv_coord_t h = (level * maxHeight) / 100;
+		if(h < 2) h = 2;
+		lv_obj_set_height(bar, h);
+
+		const lv_color_t color = (level < 20) ? lv_color_hex(0xF38BA8) :
+								 (level < 50) ? lv_color_hex(0xF9E2AF) : lv_color_hex(0xA6E3A1);
+		lv_obj_set_style_bg_color(bar, color, 0);
+	}
+}
+
+void SettingsScreen::setLowPower(bool enabled){
+	// Setting the switch to match the current state (when Settings opens) must not change anything
+	if(enabled == LowPower::isActive()) return;
+
+	if(enabled){
+		// Remember what is set now, even if it's already low, so switching low power off puts it back
+		savedBrightness = brightnessSlider->getValue();
+		savedMotion = motionSwitch->getValue();
+		hasSavedPrefs = true;
+
+		if(savedBrightness > LowPowerBrightness){
+			brightnessSlider->setValue(LowPowerBrightness);
+		}
+		motionSwitch->setValue(false);
+	}else{
+		brightnessSlider->setValue(hasSavedPrefs ? savedBrightness : FallbackBrightness);
+		motionSwitch->setValue(hasSavedPrefs ? savedMotion : true);
+		hasSavedPrefs = false;
+	}
+
+	backlight.setBrightness(brightnessSlider->getValue());
+	LowPower::apply(enabled);
 }

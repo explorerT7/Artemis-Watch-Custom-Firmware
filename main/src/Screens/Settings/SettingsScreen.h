@@ -33,6 +33,7 @@ private:
 		Display,
 		SoundLights,
 		Motion,
+		BatteryPage,
 		About,
 		Storage, // opened from the General page, so it comes after the menu categories
 		PageCount
@@ -44,6 +45,12 @@ private:
 	lv_obj_t* addInfoLabel(Page page);
 	void refreshAbout();
 	void refreshStorage();
+
+	// Battery page
+	void createBatteryGraph();
+	void updateBatteryGraph();
+	void updateBattery();
+	void setLowPower(bool enabled);
 	void showPage(Page page);
 	void layoutPage(lv_obj_t* page, Theme theme);
 
@@ -79,6 +86,16 @@ private:
 	static constexpr uint8_t StorageRows = 4;
 	lv_obj_t* storageLabels[StorageRows] = { nullptr };
 	uint32_t shownNameRevision = 0;
+
+	lv_obj_t* percLabel = nullptr;
+	lv_obj_t* timeLabel = nullptr;
+	BoolElement* lowPowerSwitch = nullptr;
+	LabelElement* deepSleepButton = nullptr;
+	lv_obj_t* graphContainer = nullptr;
+	static constexpr uint8_t GraphBars = 12;
+	lv_obj_t* graphBars[GraphBars] = { nullptr };
+	uint8_t shownBars[GraphBars] = { 0 };   // what each bar currently shows, so only changed bars are redrawn
+	uint64_t lastBatteryUpdateMs = 0;
 
 	bool shouldTransition = false;
 
