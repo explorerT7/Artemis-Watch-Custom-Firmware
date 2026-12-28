@@ -209,7 +209,7 @@ void MainMenu::onClick(){
 			[this](){ transition([](){ return std::make_unique<Theremin>(); }); },
 			[](){ },
 			[this](){ transition([](){ return std::make_unique<PerseCtrlScreen>(); }); },
-			[this](){ transition([](){ return std::make_unique<SettingsScreen>(); }); },
+			[this](){ transition([](){ return std::make_unique<SettingsScreen>(); }); }
 	};
 
 	launcher[index]();

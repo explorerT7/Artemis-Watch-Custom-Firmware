@@ -32,15 +32,14 @@ private:
 		const char* iconPath = nullptr;
 		const char* iconAltPath = nullptr;
 	};
-	ItemInfo ItemInfos[8] = {
+	ItemInfo ItemInfos[7] = {
 			{ "Find my phone",    "Ringing phone...",                 File::Menu::Theme1::Find,       File::Menu::Theme1::Find },
 			{ "Lunar lander",     nullptr,                            File::Menu::Theme1::Lunar,      nullptr },
 			{ "Level",            nullptr,                            File::Menu::Theme1::Level,      nullptr },
 			{ "Theremin",         nullptr,                            File::Menu::Theme1::Theremin,   nullptr },
 			{ "Phone connection", ConnDesc[(int) Phone::PhoneType::None], File::Menu::Theme1::Connection, File::Menu::Theme1::Connection },
 			{ "Rover control",    nullptr,                            File::Menu::Theme1::Rover,      nullptr },
-			{ "Settings",         nullptr,                            File::Menu::Theme1::Settings,   nullptr },
-			{ "Low Power",        nullptr,                            File::Menu::Theme1::Settings,   nullptr }
+			{ "Settings",         nullptr,                            File::Menu::Theme1::Settings,   nullptr }
 	};
 	static constexpr uint8_t ItemCount = sizeof(ItemInfos) / sizeof(ItemInfos[0]);
 	void setupItemPaths(Theme theme);
