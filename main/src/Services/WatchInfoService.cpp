@@ -1,5 +1,6 @@
 #include "WatchInfoService.h"
 #include "WatchInfo.h"
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <esp_log.h>
@@ -38,6 +39,8 @@ WatchInfoService::WatchInfoService(BLE::Server* server) : Threaded("WatchInfoSvc
 	});
 
 	start();
+
+	printf("WatchInfoService: service + characteristic registered\n");
 }
 
 WatchInfoService::~WatchInfoService(){
