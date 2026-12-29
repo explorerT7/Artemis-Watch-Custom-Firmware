@@ -47,6 +47,8 @@ private:
 	void refreshStorage();
 
 	// Battery page
+	void decorateSliderRows();
+	void resetSliderRows();
 	void createBatteryGraph();
 	void updateBatteryGraph();
 	void updateBattery();
@@ -86,6 +88,8 @@ private:
 	static constexpr uint8_t StorageRows = 4;
 	lv_obj_t* storageLabels[StorageRows] = { nullptr };
 	uint32_t shownNameRevision = 0;
+
+	std::vector<lv_obj_t*> sliderRows; // rows whose slider takes the dial; they get the "selected" box
 
 	lv_obj_t* percLabel = nullptr;
 	lv_obj_t* timeLabel = nullptr;
