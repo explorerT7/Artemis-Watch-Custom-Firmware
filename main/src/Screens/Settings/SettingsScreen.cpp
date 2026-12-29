@@ -267,6 +267,10 @@ void SettingsScreen::updateVisuals(){
 		lv_obj_set_style_border_color(graphContainer, settings.get().themeData.primaryColor, 0);
 	}
 
+	for(auto row : sliderRows){
+		lv_obj_set_style_border_color(row, settings.get().themeData.primaryColor, LV_PART_MAIN);
+	}
+
 	if(loadingText != nullptr){
 		loadingText->updateVisuals();
 	}
@@ -315,6 +319,51 @@ static lv_obj_t* findInputWidget(lv_obj_t* obj, int depth){
 static lv_obj_t* focusTarget(lv_obj_t* row){
 	lv_obj_t* inner = findInputWidget(row, 2);
 	return inner != nullptr ? inner : row;
+}
+
+// ---- The "selected" box around a slider row ----
+// The dial controls the slider inside the row, so the row itself never has focus and its box would
+// never show. These copy the slider's state to the row: the box is there while the slider is
+// focused, stays while it's being adjusted, and blinks then (like the theme picker's box).
+
+static void blinkRow(void* var, int32_t value){
+	lv_obj_t* row = (lv_obj_t*) var;
+	lv_obj_set_style_border_opa(row, (lv_opa_t) value, LV_STATE_EDITED);
+	lv_obj_invalidate(row);
+}
+
+static void startBlink(lv_obj_t* row){
+	lv_anim_t anim;
+	lv_anim_init(&anim);
+	lv_anim_set_var(&anim, row);
+	lv_anim_set_exec_cb(&anim, blinkRow);
+	lv_anim_set_values(&anim, LV_OPA_0, LV_OPA_100);
+	lv_anim_set_time(&anim, 350);
+	lv_anim_set_playback_time(&anim, 350);
+	lv_anim_set_path_cb(&anim, lv_anim_path_step);
+	lv_anim_set_repeat_count(&anim, LV_ANIM_REPEAT_INFINITE);
+	lv_anim_start(&anim);
+}
+
+static void syncRowState(lv_obj_t* row, lv_obj_t* slider){
+	const lv_state_t state = lv_obj_get_state(slider);
+
+	const bool focused = (state & LV_STATE_FOCUSED) != 0;
+	if(focused != lv_obj_has_state(row, LV_STATE_FOCUSED)){
+		if(focused) lv_obj_add_state(row, LV_STATE_FOCUSED);
+		else lv_obj_clear_state(row, LV_STATE_FOCUSED);
+	}
+
+	const bool edited = focused && (state & LV_STATE_EDITED) != 0;
+	if(edited != lv_obj_has_state(row, LV_STATE_EDITED)){
+		if(edited){
+			lv_obj_add_state(row, LV_STATE_EDITED);
+			startBlink(row);
+		}else{
+			lv_anim_del(row, blinkRow);
+			lv_obj_clear_state(row, LV_STATE_EDITED);
+		}
+	}
 }
 
 void SettingsScreen::addBackButton(Page page, Page target){
@@ -405,6 +454,7 @@ void SettingsScreen::showPage(Page page){
 	// Only the elements on the visible page should be navigable.
 	// Leave edit mode first, so a picker that was being turned doesn't leave the next page in it.
 	lv_group_set_editing(inputGroup, false);
+	resetSliderRows();
 	lv_group_remove_all_objs(inputGroup);
 	const uint32_t count = lv_obj_get_child_cnt(pages[page]);
 	for(uint32_t i = 0; i < count; ++i){
@@ -608,8 +658,48 @@ void SettingsScreen::buildUI(){
 	lv_obj_set_align(*loadingText, LV_ALIGN_CENTER);
 	lv_obj_add_flag(*loadingText, LV_OBJ_FLAG_HIDDEN);
 
+	decorateSliderRows();
 	updateBattery();
 	showPage(Menu);
+}
+
+// ---------- Slider rows ----------
+
+void SettingsScreen::decorateSliderRows(){
+	const lv_color_t color = settings.get().themeData.primaryColor;
+
+	for(auto page : pages){
+		const uint32_t count = lv_obj_get_child_cnt(page);
+		for(uint32_t i = 0; i < count; ++i){
+			lv_obj_t* row = lv_obj_get_child(page, i);
+			lv_obj_t* slider = findInputWidget(row, 2);
+			if(slider == nullptr || !lv_obj_check_type(slider, &lv_slider_class)) continue;
+
+			// Box: invisible normally, solid while the slider is focused (blinking while it's being adjusted)
+			lv_obj_set_style_border_width(row, 1, LV_PART_MAIN);
+			lv_obj_set_style_border_color(row, color, LV_PART_MAIN);
+			lv_obj_set_style_border_opa(row, LV_OPA_TRANSP, LV_PART_MAIN);
+			lv_obj_set_style_border_opa(row, LV_OPA_COVER, LV_PART_MAIN | LV_STATE_FOCUSED);
+
+			auto sync = [](lv_event_t* e){
+				syncRowState((lv_obj_t*) lv_event_get_user_data(e), lv_event_get_target(e));
+			};
+			lv_obj_add_event_cb(slider, sync, LV_EVENT_FOCUSED, row);
+			lv_obj_add_event_cb(slider, sync, LV_EVENT_DEFOCUSED, row);
+			lv_obj_add_event_cb(slider, sync, LV_EVENT_STYLE_CHANGED, row); // the dial toggling edit mode
+
+			sliderRows.push_back(row);
+		}
+	}
+}
+
+// When a page is switched away from, the focused slider is dropped from the input group without a
+// "defocus", so clear its row here or the box would still be showing when you come back.
+void SettingsScreen::resetSliderRows(){
+	for(auto row : sliderRows){
+		lv_anim_del(row, blinkRow);
+		lv_obj_clear_state(row, LV_STATE_FOCUSED | LV_STATE_EDITED);
+	}
 }
 
 // ---------- Battery page ----------
