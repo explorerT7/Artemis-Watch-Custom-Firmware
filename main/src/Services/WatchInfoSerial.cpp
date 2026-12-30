@@ -1,5 +1,6 @@
 #include "WatchInfoSerial.h"
 #include "WatchInfo.h"
+#include "WatchStatus.h"
 #include <sdkconfig.h>
 #include <esp_log.h>
 
@@ -21,7 +22,7 @@ static int portRead(uint8_t* buf, size_t len, TickType_t wait){
 }
 
 static void portWrite(const uint8_t* data, size_t len){
-	usb_serial_jtag_write_bytes(data, len, pdMS_TO_TICKS(50)); // short wait: nobody may be listening
+	usb_serial_jtag_write_bytes(data, len, pdMS_TO_TICKS(200)); // not forever: nobody may be listening
 }
 
 #elif CONFIG_ESP_CONSOLE_UART
@@ -103,6 +104,8 @@ void WatchInfoSerial::handleLine(const std::string& text){
 
 	if(cmd == "GET"){
 		sendInfo();
+	}else if(cmd == "STATUS"){
+		sendLine("@WATCH STATUS " + WatchStatus::json());
 	}else if(cmd.rfind("SET ", 0) == 0){
 		if(WatchInfo::setName(cmd.substr(4))){
 			ESP_LOGI(TAG, "Name changed to \"%s\"", WatchInfo::getName().c_str());
@@ -111,6 +114,9 @@ void WatchInfoSerial::handleLine(const std::string& text){
 			sendLine("@WATCH ERR");
 		}
 		sendInfo(); // the browser compares this with what it asked for
+	}else{
+		ESP_LOGW(TAG, "Unknown command");
+		sendLine("@WATCH ERR");
 	}
 }
 

@@ -21,6 +21,7 @@ namespace WatchInfo {
 
 	inline bool isValidName(const std::string& name){
 		if(name.empty() || name.size() > MaxNameLength) return false;
+		if(name.rfind("@WATCH", 0) == 0) return false; // that's the start of every command line
 		for(char c : name){
 			if(c < 0x20 || c > 0x7E) return false;
 		}
