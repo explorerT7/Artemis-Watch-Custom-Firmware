@@ -638,7 +638,7 @@ void SettingsScreen::buildUI(){
 	aboutNameLabel = addInfoLabel(About);
 	aboutVersionLabel = addInfoLabel(About);
 	lv_obj_t* aboutHint = addInfoLabel(About);
-	lv_label_set_text(aboutHint, "Rename it from a browser over Bluetooth");
+	lv_label_set_text(aboutHint, "Rename and update with FirmDrop");
 	lv_obj_set_style_text_opa(aboutHint, LV_OPA_70, 0);
 	addBackButton(About);
 	lv_obj_set_style_pad_top(pages[About], InfoPageTopPadding, 0);
