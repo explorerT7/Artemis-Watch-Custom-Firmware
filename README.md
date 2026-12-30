@@ -49,6 +49,7 @@ git apply ../../LovyanGFX.patch
 After patching everything, in the root directory of the project:
 
 **To build the firmware** run ```idf.py build```
+You may have to run ```idf.py reconfigure``` first
 
 **To upload the firmware to the device** run ```idf.py -p <PORT> flash```. Replace `<PORT>` with
 the port Artemis is attached to, for ex. ```COM6``` or ```/dev/ttyACM0```.
