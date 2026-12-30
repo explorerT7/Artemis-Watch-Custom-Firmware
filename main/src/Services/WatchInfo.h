@@ -8,7 +8,7 @@
 // The name is kept in NVS (its own "watch" namespace), so it doesn't touch SettingsStruct.
 namespace WatchInfo {
 
-	static constexpr const char* FirmwareVersion = "0.0.1";
+	static constexpr const char* FirmwareVersion = "1.0.0";
 	static constexpr const char* DefaultName = "Artemis Watch";
 	static constexpr size_t MaxNameLength = 20;
 
