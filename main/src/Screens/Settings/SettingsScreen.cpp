@@ -743,11 +743,14 @@ void SettingsScreen::createBatteryGraph(){
 	for(uint8_t i = 0; i < GraphBars; i++){
 		graphBars[i] = lv_obj_create(graphContainer);
 		lv_obj_set_width(graphBars[i], barWidth);
+		// The theme makes a plain object transparent, so the bars have to ask for a solid fill
+		lv_obj_set_style_bg_opa(graphBars[i], LV_OPA_COVER, 0);
 		lv_obj_set_style_border_width(graphBars[i], 0, 0);
+		lv_obj_set_style_outline_width(graphBars[i], 0, 0);
+		lv_obj_set_style_shadow_width(graphBars[i], 0, 0);
 		lv_obj_set_style_radius(graphBars[i], 1, 0);
 		lv_obj_clear_flag(graphBars[i], LV_OBJ_FLAG_SCROLLABLE);
 		lv_obj_clear_flag(graphBars[i], LV_OBJ_FLAG_CLICKABLE);
-		lv_obj_add_flag(graphBars[i], LV_OBJ_FLAG_HIDDEN); // hidden until there's a real reading
 		lv_obj_align(graphBars[i], LV_ALIGN_BOTTOM_LEFT, startX + i * (barWidth + gap), 0);
 		shownBars[i] = UnknownBar;
 	}
@@ -766,10 +769,14 @@ void SettingsScreen::updateBatteryGraph(){
 
 		lv_obj_t* bar = graphBars[i];
 		if(value == BatteryMonitor::NoSample){
-			lv_obj_add_flag(bar, LV_OBJ_FLAG_HIDDEN);
+			// No reading for this slot yet: a faint 1px tick, so it looks like a graph waiting for
+			// data and not like a missing one. It isn't a value.
+			lv_obj_set_height(bar, 1);
+			lv_obj_set_style_bg_color(bar, lv_color_hex(0x6C7086), 0);
+			lv_obj_set_style_bg_opa(bar, LV_OPA_50, 0);
 			continue;
 		}
-		lv_obj_clear_flag(bar, LV_OBJ_FLAG_HIDDEN);
+		lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
 
 		if(value == BatteryMonitor::ChargingSample){
 			// Level is unknown while charging, so draw a short marker, not a fake 100% bar
