@@ -1,20 +1,24 @@
-# Cynthia 1.0.0 Stable
+# Cynthia 1.0.1 Stable
 
-**Release Date:** December 31, 2026  
+**Release Date:** January 1, 2027  
 **Release Type:** Stable  
 **Target Device:** CircuitMess Artemis Smartwatch
 
 ## Overview
 
-Cynthia 1.0.0 Stable is the first public release of Cynthia, an independently developed custom firmware based on the open-source CircuitMess Artemis firmware.
+Cynthia 1.0.1 Stable is a maintenance release of Cynthia, an independently developed custom firmware based on the open-source CircuitMess Artemis firmware.
 
-This release introduces additional watch functionality and firmware identification features.
+This release fixes an issue affecting the battery usage graph.
 
 ## Features
 
 - **Watch Naming:** Allows the user to give their Artemis smartwatch a name.
 - **Firmware Version Display:** Displays the currently installed firmware version.
 - **Low Power Mode:** Provides a low-power operating mode.
+
+## Bug Fixes
+
+- Fixed a bug that caused the battery usage graph to display no data.
 
 ## Compatibility
 

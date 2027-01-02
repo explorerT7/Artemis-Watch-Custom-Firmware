@@ -1,7 +1,7 @@
 # Cynthia Firmware — Terms of Service
 
-**Version:** 1.0.0 Stable  
-**Effective Date:** December 31, 2026  
+**Version:** 1.0.1 Stable  
+**Effective Date:** January 1, 2027  
 **Developer:** explorerT7
 
 ## 1. About Cynthia
